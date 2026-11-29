@@ -1,5 +1,12 @@
 本规范适用于整个仓库。
 
+## 本项目的 Mac mini / NAS 分工
+
+- Mac mini 的 WorkSSD 检出只用于二次开发、编辑、源码审阅和 Git 操作。不在 Mac mini 安装本项目依赖，不在本机运行编译、类型检查、测试、开发服务器或正式服务。本机浏览器只访问 NAS 上的实例。
+- 需要编译、检查、测试或部署时，先把预期的源码版本或开发改动同步到 NAS，再在 NAS 执行；不得用 Mac mini 本机结果替代 NAS 验收。仅同步源码和锁文件，不同步本机凭据、运行数据、依赖或编译产物。
+- 正式和 debug 均在 NAS 编译、测试和运行，使用独立的端口、运行数据和配置。debug 默认不读写正式数据、不复用正式凭据；未经明确指令，不把 debug 推到正式实例。记录 NAS 实际使用的提交或开发快照和验证结论。
+- 这条分工只适用于 Toonflow。不改变 Ubuntu 上既有的 ComfyUI 生成后端，也不授权启动、迁移或修改其他服务。
+
 ## 多租户开发规范
 
 - 涉及多租户的设计、开发、修复及迁移时，必须先读取 [.agent/multiTenantContext.md](.agent/multiTenantContext.md) 中的需求共识与交接说明，再遵循 [.agent/multiTenant.md](.agent/multiTenant.md) 中的开发规则；接手时不得仅凭当前局部任务重新解释产品目标。
