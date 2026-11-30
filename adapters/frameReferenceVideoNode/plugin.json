@@ -1,0 +1,6 @@
+{
+  "type": "node",
+  "name": "frameReferenceVideoNode",
+  "displayName": "首尾帧＋参考图",
+  "description": "将首帧、尾帧和有序参考图作为同一个视频任务提交"
+}
