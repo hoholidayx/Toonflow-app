@@ -28,8 +28,6 @@ type Job = {
 
 const modelId = "h3-omni";
 const taskIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const maxPngBytes = 16 * 1024 * 1024;
-const maxReferenceImages = 9;
 const maxVideoBytes = 100 * 1024 * 1024;
 
 function bridgeUrl(value: string) {
@@ -40,19 +38,11 @@ function bridgeUrl(value: string) {
   return url.href.replace(/\/+$/, "");
 }
 
-function png(frame: OmniInput | undefined, label: string) {
-  if (!frame || frame.mimeType !== "image/png" || (frame.type !== "binary" && frame.type !== "base64")) {
-    failGeneration("H3 Omni 的" + label + "须为 PNG");
-  }
-  const input = frame.type === "base64" ? frame.data.replace(/^data:image\/png;base64,/, "") : frame.data;
-  if (typeof input === "string" ? input.length > Math.ceil(maxPngBytes / 3) * 4 : input.byteLength > maxPngBytes) {
-    failGeneration("H3 Omni 的" + label + "超过 16 MiB");
-  }
-  const data = typeof input === "string" ? Buffer.from(input, "base64") : Buffer.from(input);
-  if (data.length < 24 || data.length > maxPngBytes || data.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a") {
-    failGeneration("H3 Omni 的" + label + "须为不超过 16 MiB 的有效 PNG");
-  }
-  return data;
+function imageBase64(image: OmniInput | undefined) {
+  if (!image) return undefined;
+  if (image.type === "base64") return image.data.replace(/^data:[^,]*;base64,/i, "");
+  if (image.type === "binary") return Buffer.from(image.data).toString("base64");
+  failGeneration("H3 Omni 无法读取参考素材的文件字节");
 }
 
 function failGeneration(message: string): never {
@@ -69,7 +59,7 @@ async function call(context: Context, baseUrl: string, path: string, init?: Requ
     signal: AbortSignal.any([AbortSignal.timeout(path.endsWith("/result") ? 120_000 : 30_000), ...(context.signal ? [context.signal] : [])]),
   });
   if (response.ok) return response;
-  const error = await response.json().catch(() => null) as { error?: { code?: string } } | null;
+  const error = await response.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
   const code = error?.error?.code;
   if (response.status === 401) throw new Error("ComfyBridge 拒绝了供应商凭据");
   if (code === "queue_full") failGeneration("ComfyBridge 队列已满，请稍后再提交");
@@ -77,7 +67,8 @@ async function call(context: Context, baseUrl: string, path: string, init?: Requ
     failGeneration("ComfyBridge 尚未启用所需的 H3 Omni 工作流，请升级 Bridge 并启用 H3 Omni");
   }
   if (code === "invalid_request" || code === "request_conflict" || code === "request_too_large") {
-    failGeneration("ComfyBridge 拒绝本次输入（" + code + "）");
+    const message = error?.error?.message;
+    failGeneration(typeof message === "string" && message ? message : "ComfyBridge 拒绝本次输入（" + code + "）");
   }
   throw new Error("ComfyBridge 请求未完成（HTTP " + response.status + "）");
 }
@@ -156,8 +147,8 @@ async function retrieve(context: Context, recovery: Recovery) {
 export default {
   id: "h3Omni",
   label: "ComfyBridge · H3 Omni",
-  version: "1.3.0",
-  readme: "在独立的「首尾帧＋参考图」节点选择 H3 Omni，将 PNG 分别接入首帧、尾帧以及参考图三个输入。接入 1–9 张参考图后可选择 832×480，在提示词中输入 @ 选择参考图。视频 API 可用 `<Picture N>` 引用第 N 张图。5 秒档实际输出 124 帧、24 fps（约 5.17 秒）。",
+  version: "1.4.0",
+  readme: "在独立的「首尾帧＋参考图」节点选择 H3 Omni，分别连接首帧、尾帧及参考图，合计最多 11 张。输入宽×高设置分辨率，留空使用 768×448。Bridge 会校验尺寸与素材。输入 @ 引用参考图，视频 API 可用 `<Picture N>`。成片为 124 帧、24 fps（约 5.17 秒）。",
   rules: [
     { type: "input", field: "baseUrl", title: "Bridge 地址", value: "" },
     { type: "input", field: "apiKey", title: "Bridge 密钥", value: "", props: { type: "password", showPassword: true } },
@@ -169,48 +160,25 @@ export default {
     mode: ["startEndRequired"],
     durationResolutionMap: [{ duration: [5], resolution: ["768x448"], ratio: ["12:7"] }],
     frameImageInputs: {
-      maxReferenceImages: 9,
-      durationResolutionMapWithReferences: [
-        { duration: [5], resolution: ["768x448"], ratio: ["12:7"] },
-        { duration: [5], resolution: ["832x480"], ratio: ["26:15"] },
-      ],
+      customResolution: true,
+      maxTotalImages: 11,
     },
   }],
   async generateVideo(this: Context, request: OmniRequest) {
     const references = request.images ?? [];
-    if (references.length > maxReferenceImages) failGeneration("H3 Omni 最多接受 9 张参考图");
-    if (request.videos?.length || request.audios?.length) failGeneration("H3 Omni 的参考素材仅接受 PNG 图片");
-    const pictureCount = references.length || 1;
-    const prompt = request.prompt.trim().replace(/\{\{ref (\d+)\}\}/g, (_match, index: string) => {
-      if (Number(index) < 1 || Number(index) > pictureCount) failGeneration("H3 Omni 的参考图 " + index + " 未连接");
-      return `<Picture ${Number(index)}>`;
-    });
-    const uses480p = references.length > 0 && request.resolution === "832x480";
-    const resolution = uses480p ? "832x480" : "768x448";
-    const ratio = uses480p ? "26:15" : "12:7";
+    if (request.videos?.length || request.audios?.length) failGeneration("H3 Omni 的参考素材仅接受图片");
     if (request.model !== modelId
         || (request.duration !== undefined && request.duration !== 5)
-        || (request.resolution !== undefined && request.resolution !== resolution)
-        || (request.ratio !== undefined && request.ratio !== ratio)
         || (request.mode !== undefined && request.mode !== "startEndRequired")) {
-      failGeneration("H3 Omni 支持 5 秒、768×448，含参考图时也可选择 832×480");
+      failGeneration("H3 Omni 使用首尾帧模式，成片约 5 秒");
     }
-    if (!prompt || [...prompt].length > 8000) failGeneration("H3 Omni 的提示词须为 1–8000 个字符");
-    if ([...prompt.matchAll(/<Picture\s+(\d+)>/gi)].some(([, index]) => Number(index) < 1 || Number(index) > pictureCount)) {
-      failGeneration("H3 Omni 的图片引用编号须在 1 到 " + pictureCount + " 之间");
-    }
-    let imageBytes = 0;
-    const [first, last, ...referenceImages] = [request.firstFrame, request.lastFrame, ...references].map((image, index) => {
-      const data = png(image, index === 0 ? "首帧" : index === 1 ? "尾帧" : "参考图 " + (index - 1));
-      imageBytes += data.byteLength;
-      if (imageBytes > 2 * maxPngBytes) failGeneration("H3 Omni 的首尾帧和参考图合计须在 32 MiB 以内");
-      return data.toString("base64");
-    });
-    const workflow = referenceImages.length ? "h3-omni-multiref-hybrid-v1" : "h3-omni-hybrid-v1";
+    const workflow = references.length ? "h3-omni-multiref-hybrid-v1" : "h3-omni-hybrid-v1";
     const input = {
-      prompt, first_frame: first, last_frame: last,
-      ...(referenceImages.length ? { reference_images: referenceImages } : {}),
-      ...(uses480p ? { resolution } : {}),
+      prompt: request.prompt.replace(/\{\{ref (\d+)\}\}/g, "<Picture $1>"),
+      first_frame: imageBase64(request.firstFrame),
+      last_frame: imageBase64(request.lastFrame),
+      resolution: request.resolution,
+      ...(references.length ? { reference_images: references.map(imageBase64) } : {}),
     };
     const baseUrl = bridgeUrl(this.config.baseUrl);
     // ACT: This key correlates one invocation; Bridge mints the durable UUID and checks authorization separately.
