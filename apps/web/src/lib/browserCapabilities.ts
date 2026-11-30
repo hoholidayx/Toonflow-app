@@ -9,7 +9,7 @@ export function getMissingBrowserFeatures(): string[] {
     ["URL.canParse", browser.URL?.canParse],
     ["Promise.withResolvers", browser.Promise?.withResolvers],
     ["Intl.Segmenter", browser.Intl?.Segmenter],
-    ["crypto.randomUUID", browser.crypto?.randomUUID],
+    ["crypto.randomUUID / getRandomValues", browser.crypto?.randomUUID ?? browser.crypto?.getRandomValues],
     ["TextDecoderStream", browser.TextDecoderStream],
     ["ReadableStream", browser.ReadableStream],
     ["ResizeObserver", browser.ResizeObserver],
