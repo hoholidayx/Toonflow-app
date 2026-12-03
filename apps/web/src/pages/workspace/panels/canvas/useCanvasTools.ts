@@ -1,5 +1,6 @@
 import { inject, nextTick, watch, type Ref } from "vue";
 import { useVueFlow, type GraphNode, type XYPosition } from "@vue-flow/core";
+import { t } from "@toonflow/i18n/vue";
 import { useNodeEvent, useNodeToolsContext, validateConnection } from "@toonflow/nodes-scaffold/runtime";
 import { canvasSchemas, isNodeToolAllowed, type CanvasContext, type CanvasToolCall } from "@toonflow/tool-canvas/runtime";
 import { asrRequestSchema } from "@toonflow/tools-scaffold/runtime";
@@ -228,7 +229,11 @@ export function useCanvasTools(options: {
       case "addNode": {
         const args = canvasSchemas.addNode.parse(request.args);
         const type = options.availableNodes.value.find(node => node.type === args.type);
-        if (!type) throw new Error("节点类型未启用或尚未加载，请先查询 getCanvas");
+        if (!type) {
+          const candidate = options.availableNodes.value.find(node => node.type === `remote-${args.type}`);
+          const hint = candidate ? `\n${JSON.stringify({ type: candidate.type })}` : "";
+          throw new Error(`${t`节点类型无效`}${hint}\ngetCanvas({"include":["nodeTypes"]}) → availableNodeTypes[].type`);
+        }
         const id = crypto.randomUUID();
         flow.addNodes({ id, type: type.type, position: nodePosition(args.position), data: { label: args.label ?? type.label } });
         await nextTick();
