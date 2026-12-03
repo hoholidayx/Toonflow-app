@@ -23,7 +23,7 @@
             <span class="inputTitle">{{ group.label }}{{ group.id === 'referenceImages' && referenceLimit !== undefined ? ` · ${group.references.refList.value.length}/${referenceLimit}` : '' }}</span>
             <referenceItem v-if="group.references.refList.value.length" v-model="group.references.refList.value"
               @preview="group.references.setReferencePreview" @remove="group.references.removeReference" />
-            <span v-else class="inputEmpty">{{ group.id === 'referenceImages' || (isOmni && hasFrame) ? '可选' : '待连接' }}</span>
+            <span v-else class="inputEmpty">{{ group.id === 'referenceImages' || (isOmni && (allowReferenceOnly || hasFrame)) ? '可选' : '待连接' }}</span>
           </section>
         </div>
         <p v-if="customInput" class="inputCount">图片合计 {{ imageCount }}/{{ customInput.maxTotalImages }} 张</p>
@@ -122,7 +122,10 @@ const durationMapSchema = z.array(z.object({
   ratio: z.array(z.string().regex(/^[1-9]\d{0,3}:[1-9]\d{0,3}$/)).optional(),
 })).min(1);
 const frameImageInputsSchema = z.union([
-  z.object({ customResolution: z.literal(true), maxTotalImages: z.number().int().min(1).max(64) }),
+  z.object({
+    customResolution: z.literal(true), maxTotalImages: z.number().int().min(1).max(64),
+    maxReferenceImages: z.number().int().min(1).max(64).optional(), allowReferenceOnly: z.boolean().optional(),
+  }),
   z.object({ maxReferenceImages: z.number().int().min(1).max(64), durationResolutionMapWithReferences: durationMapSchema }),
 ]);
 const providerListSchema = z.object({
@@ -163,10 +166,8 @@ const customInput = computed(() => {
   const capability = selectedModel.value?.frameImageInputs;
   return capability && 'customResolution' in capability ? capability : undefined;
 });
-const referenceLimit = computed(() => {
-  const capability = selectedModel.value?.frameImageInputs;
-  return capability && 'maxReferenceImages' in capability ? capability.maxReferenceImages : undefined;
-});
+const allowReferenceOnly = computed(() => customInput.value?.allowReferenceOnly === true);
+const referenceLimit = computed(() => selectedModel.value?.frameImageInputs.maxReferenceImages);
 const imageCount = computed(() => groups.reduce((total, group) => total + group.references.refList.value.length, 0));
 const lifetime = new AbortController();
 let modelsReloadQueued = false;
@@ -233,7 +234,9 @@ nodeEvent.on("canConnect", (connection, context) => {
 });
 const inputError = computed(() => {
   if (!selectedModel.value) return data.value.model && !modelsLoading.value ? "当前视频模型不可用，请重新选择" : "";
-  if (isOmni.value && !hasFrame.value) return "请至少连接首帧或尾帧";
+  if (isOmni.value && !(allowReferenceOnly.value ? imageCount.value : hasFrame.value)) {
+    return allowReferenceOnly.value ? "请至少连接一张图片到首帧、尾帧或参考图" : "请至少连接首帧或尾帧";
+  }
   if (customInput.value && imageCount.value > customInput.value.maxTotalImages) {
     return `首帧、尾帧和参考图合计最多 ${customInput.value.maxTotalImages} 张，请移除多余素材`;
   }

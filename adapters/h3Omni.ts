@@ -11,7 +11,6 @@ type OmniRequest = {
   duration?: number;
   resolution?: string;
   ratio?: string;
-  mode?: string | string[];
 };
 type Warning = { code: "resolution_adjusted" | "image_resized"; from: string; to: string; slot?: string };
 type Preparation = { requestedResolution: string; actualResolution: string; warnings: Warning[] };
@@ -222,10 +221,8 @@ async function retrieve(context: Context, recovery: Recovery) {
 function imageJob(request: OmniRequest) {
   const references = request.images ?? [];
   if (request.videos?.length || request.audios?.length) failGeneration("H3 Omni 的参考素材仅接受图片");
-  if (request.model !== modelId
-      || (request.duration !== undefined && request.duration !== 5)
-      || (request.mode !== undefined && request.mode !== "startEndRequired")) {
-    failGeneration("H3 Omni 使用首尾帧模式，成片约 5 秒");
+  if (request.model !== modelId || (request.duration !== undefined && request.duration !== 5)) {
+    failGeneration("请选用 H3 Omni，成片约 5 秒");
   }
   const workflow = references.length ? "h3-omni-multiref-hybrid-v1" : "h3-omni-hybrid-v1";
   const input = {
@@ -263,8 +260,8 @@ function retakeJob(request: OmniRequest) {
 export default {
   id: "h3Omni",
   label: "ComfyBridge · H3 Omni",
-  version: "1.6.0",
-  readme: "在独立的「首尾帧＋参考图」节点选择 H3 Omni，至少连接首帧或尾帧，图片合计最多 11 张。选择横屏、竖屏或方形预设，或输入自定义宽×高，留空使用 768×448。Bridge 在任务副本中将图片最长边限制到 2048，成片最长边限制到 1280，并返回实际尺寸和压缩提示。输入 @ 引用参考图，视频 API 可用 `<Picture N>`。此模式输出 124 帧、24 fps。「本地片段重拍」使用独立模型，支持已在 Bridge 启用的 4–15 秒整段重拍档位。",
+  version: "1.7.0",
+  readme: "在「首尾帧＋参考图」节点选择 H3 Omni，可只接参考图，也可指定首帧或尾帧。三口至少接一张图片，独立参考图最多 9 张，图片合计最多 11 张。选择横屏、竖屏或方形预设，或输入自定义宽×高，留空使用 768×448。Bridge 在任务副本中将图片最长边限制到 2048，成片最长边限制到 1280，并返回实际尺寸和压缩提示。输入 @ 引用参考图，视频 API 可用 `<Picture N>`。普通视频输出 124 帧、24 fps。「本地片段重拍」使用独立模型，支持已在 Bridge 启用的 4–15 秒整段重拍档位。",
   rules: [
     { type: "input", field: "baseUrl", title: "Bridge 地址", value: "" },
     { type: "input", field: "apiKey", title: "Bridge 密钥", value: "", props: { type: "password", showPassword: true } },
@@ -284,6 +281,8 @@ export default {
     frameImageInputs: {
       customResolution: true,
       maxTotalImages: 11,
+      maxReferenceImages: 9,
+      allowReferenceOnly: true,
     },
   }, {
     id: "h3-omni-retake", label: "H3 Omni · 本地片段重拍", type: "video", audio: true,
