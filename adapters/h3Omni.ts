@@ -5,14 +5,15 @@ type OmniRequest = {
   images?: OmniInput[];
   firstFrame?: OmniInput;
   lastFrame?: OmniInput;
-  videos?: unknown[];
-  audios?: unknown[];
+  videos?: OmniInput[];
+  audios?: OmniInput[];
+  other?: { retakeMode?: unknown; requestKey?: unknown };
   duration?: number;
   resolution?: string;
   ratio?: string;
   mode?: string | string[];
 };
-type Recovery = { baseUrl: string; requestKey: string; taskId?: string };
+type Recovery = { baseUrl: string; requestKey: string; taskId?: string; retake?: boolean; stage?: string; retryInput?: ReturnType<typeof retakeJob>["input"] };
 type Context = {
   config: { baseUrl: string; apiKey: string };
   signal?: AbortSignal;
@@ -23,10 +24,12 @@ type Job = {
   task_id: string;
   state: "queued" | "dispatching" | "submitted" | "running" | "collecting" | "completed" | "failed" | "cancelled" | "unknown";
   error_code?: string;
+  environment_error?: { code?: string };
   result?: { bytes: number; sha256: string };
 };
 
 const modelId = "h3-omni";
+const retakeModelId = "h3-omni-retake";
 const taskIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const maxVideoBytes = 100 * 1024 * 1024;
 
@@ -38,7 +41,7 @@ function bridgeUrl(value: string) {
   return url.href.replace(/\/+$/, "");
 }
 
-function imageBase64(image: OmniInput | undefined) {
+function mediaBase64(image: OmniInput | undefined) {
   if (!image) return undefined;
   if (image.type === "base64") return image.data.replace(/^data:[^,]*;base64,/i, "");
   if (image.type === "binary") return Buffer.from(image.data).toString("base64");
@@ -62,6 +65,8 @@ async function call(context: Context, baseUrl: string, path: string, init?: Requ
   const error = await response.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
   const code = error?.error?.code;
   if (response.status === 401) throw new Error("ComfyBridge 拒绝了供应商凭据");
+  if (init?.method === "POST" && code === "external_gpu_busy") failGeneration("GPU 正由其他任务使用，Bridge 尚未受理本次请求");
+  if (init?.method === "POST" && code === "backend_unavailable") failGeneration("Bridge 当前无法受理新任务，请稍后再生成");
   if (code === "queue_full") failGeneration("ComfyBridge 队列已满，请稍后再提交");
   if (code === "unknown_workflow" || (response.status === 404 && path === "/api/v1/jobs" && init?.method === "POST")) {
     failGeneration("ComfyBridge 尚未启用所需的 H3 Omni 工作流，请升级 Bridge 并启用 H3 Omni");
@@ -120,6 +125,19 @@ async function download(context: Context, baseUrl: string, job: Job) {
   return [{ mediaType: "video" as const, type: "binary" as const, mimeType: "video/mp4", data }];
 }
 
+async function submit(context: Context, recovery: Recovery, workflow: string, input: object) {
+  const response = await call(context, recovery.baseUrl, "/api/v1/jobs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": recovery.requestKey },
+    body: new Blob([JSON.stringify({ workflow, input }, (key, value: unknown) =>
+      recovery.retake && typeof value === "string" && (key === "first_frame" || key === "last_frame" || /^\d+$/.test(key))
+        ? value.replace(/^data:(?:image\/png|video\/mp4|audio\/wav);base64,/, "") : value)]),
+  });
+  const { task_id: taskId } = await response.json() as Job;
+  if (!taskIdPattern.test(taskId)) throw new Error("ComfyBridge 返回的任务 ID 无效，可按原请求键核对");
+  return taskId;
+}
+
 async function retrieve(context: Context, recovery: Recovery) {
   const baseUrl = bridgeUrl(context.config.baseUrl);
   if (baseUrl !== recovery.baseUrl) throw new Error("请切回原 ComfyBridge 地址后恢复任务");
@@ -128,27 +146,93 @@ async function retrieve(context: Context, recovery: Recovery) {
     const query = new URLSearchParams({ request_key: recovery.requestKey });
     const response = await call(context, baseUrl, "/api/v1/jobs?" + query);
     taskId = (await response.json() as { items: Job[] }).items[0]?.task_id;
+    if (!taskId && recovery.retake && recovery.retryInput) {
+      taskId = await submit(context, recovery, "h3-omni-retake-v1", recovery.retryInput);
+    }
+    if (taskId && taskIdPattern.test(taskId)) {
+      const { retryInput, ...checkpoint } = recovery;
+      recovery = { ...checkpoint, taskId };
+      await context.saveTaskData?.(recovery);
+    }
   }
   if (!taskId || !taskIdPattern.test(taskId)) throw new Error("暂未查到原任务，请按原请求核对 Bridge 队列");
-  const deadline = Date.now() + 25 * 60 * 1000;
+  let stage = recovery.stage;
+  let rendering = false;
+  let deadline = Date.now() + 25 * 60 * 1000;
   while (Date.now() < deadline) {
     const response = await call(context, baseUrl, "/api/v1/jobs/" + taskId);
     const job = await response.json() as Job;
     if (job.task_id !== taskId) throw new Error("ComfyBridge 回执与原任务不符");
+    if (recovery.retake) {
+      const next = job.environment_error?.code ?? job.error_code ?? job.state;
+      if (job.state === "running" && !rendering) {
+        rendering = true;
+        deadline = Date.now() + 25 * 60 * 1000;
+      }
+      if (next !== stage || taskId !== recovery.taskId) {
+        stage = next;
+        recovery = { ...recovery, taskId, stage };
+        await context.saveTaskData?.(recovery);
+      }
+      if (job.state === "failed" && job.error_code === "thermal_stop") failGeneration("GPU 温控已中止本次生成（thermal_stop）");
+      if (job.state === "failed" && job.error_code === "external_gpu_busy") failGeneration("GPU 被其他任务占用，Bridge 已结束本次排队");
+    }
     if (job.state === "completed") return download(context, baseUrl, job);
     if (job.state === "failed") failGeneration("H3 Omni 任务失败（" + (job.error_code ?? "generation_failed") + "）");
     if (job.state === "cancelled") failGeneration("H3 Omni 排队任务已在 ComfyBridge 取消");
     if (job.state === "unknown") throw new Error("H3 Omni 提交状态待核对，可恢复原任务");
     await wait(context.signal);
   }
-  throw new Error("等待 H3 Omni 超时，可恢复原任务继续取片");
+  const phase = recovery.retake ? (rendering ? "渲染" : "排队") : "H3 Omni";
+  throw new Error("等待" + phase + "超时，可恢复原任务继续取片");
+}
+
+function imageJob(request: OmniRequest) {
+  const references = request.images ?? [];
+  if (request.videos?.length || request.audios?.length) failGeneration("H3 Omni 的参考素材仅接受图片");
+  if (request.model !== modelId
+      || (request.duration !== undefined && request.duration !== 5)
+      || (request.mode !== undefined && request.mode !== "startEndRequired")) {
+    failGeneration("H3 Omni 使用首尾帧模式，成片约 5 秒");
+  }
+  const workflow = references.length ? "h3-omni-multiref-hybrid-v1" : "h3-omni-hybrid-v1";
+  const input = {
+    prompt: request.prompt.replace(/\{\{ref (\d+)\}\}/g, "<Picture $1>"),
+    first_frame: mediaBase64(request.firstFrame),
+    last_frame: mediaBase64(request.lastFrame),
+    resolution: request.resolution,
+    ...(references.length ? { reference_images: references.map(mediaBase64) } : {}),
+  };
+  return { workflow, input };
+}
+
+function retakeJob(request: OmniRequest) {
+  const mode = request.other?.retakeMode;
+  const duration = request.duration;
+  if ((mode !== "recreate" && mode !== "transfer") || typeof duration !== "number" || !Number.isFinite(duration)
+      || duration < 4 || duration > 15 || request.images?.length !== 1 || request.videos?.length !== 1
+      || (request.audios?.length ?? 0) > 1 || (mode === "recreate" && (!request.firstFrame || !request.lastFrame))) {
+    failGeneration("请使用本地片段重拍节点，选择 4–15 秒，并提供整段视频和一张主体参考图");
+  }
+  return {
+    workflow: "h3-omni-retake-v1",
+    input: {
+      mode, prompt: request.prompt, target_frames: Math.round(duration * 24),
+      ...(request.resolution ? { resolution: request.resolution } : {}),
+      ...(request.firstFrame ? { first_frame: "data:image/png;base64," + mediaBase64(request.firstFrame) } : {}),
+      ...(request.lastFrame ? { last_frame: "data:image/png;base64," + mediaBase64(request.lastFrame) } : {}),
+      reference_images: request.images.map(item => "data:image/png;base64," + mediaBase64(item)),
+      reference_videos: request.videos.map(item => "data:video/mp4;base64," + mediaBase64(item)),
+      ...(request.audios?.length ? { reference_audios: request.audios.map(item => "data:audio/wav;base64," + mediaBase64(item)) } : {}),
+    },
+  };
 }
 
 export default {
   id: "h3Omni",
   label: "ComfyBridge · H3 Omni",
-  version: "1.4.0",
-  readme: "在独立的「首尾帧＋参考图」节点选择 H3 Omni，分别连接首帧、尾帧及参考图，合计最多 11 张。输入宽×高设置分辨率，留空使用 768×448。Bridge 会校验尺寸与素材。输入 @ 引用参考图，视频 API 可用 `<Picture N>`。成片为 124 帧、24 fps（约 5.17 秒）。",
+  version: "1.5.0",
+  readme: "在独立的「首尾帧＋参考图」节点选择 H3 Omni，分别连接首帧、尾帧及参考图，合计最多 11 张。输入宽×高设置分辨率，留空使用 768×448。Bridge 会校验尺寸与素材。输入 @ 引用参考图，视频 API 可用 `<Picture N>`。此模式输出 124 帧、24 fps。「本地片段重拍」使用独立模型，支持已在 Bridge 启用的 4–15 秒整段重拍档位。",
   rules: [
     { type: "input", field: "baseUrl", title: "Bridge 地址", value: "" },
     { type: "input", field: "apiKey", title: "Bridge 密钥", value: "", props: { type: "password", showPassword: true } },
@@ -163,35 +247,21 @@ export default {
       customResolution: true,
       maxTotalImages: 11,
     },
+  }, {
+    id: "h3-omni-retake", label: "H3 Omni · 本地片段重拍", type: "video", audio: true,
+    mode: [["imageReference:1", "videoReference:1", "audioReference:1"]],
   }],
   async generateVideo(this: Context, request: OmniRequest) {
-    const references = request.images ?? [];
-    if (request.videos?.length || request.audios?.length) failGeneration("H3 Omni 的参考素材仅接受图片");
-    if (request.model !== modelId
-        || (request.duration !== undefined && request.duration !== 5)
-        || (request.mode !== undefined && request.mode !== "startEndRequired")) {
-      failGeneration("H3 Omni 使用首尾帧模式，成片约 5 秒");
-    }
-    const workflow = references.length ? "h3-omni-multiref-hybrid-v1" : "h3-omni-hybrid-v1";
-    const input = {
-      prompt: request.prompt.replace(/\{\{ref (\d+)\}\}/g, "<Picture $1>"),
-      first_frame: imageBase64(request.firstFrame),
-      last_frame: imageBase64(request.lastFrame),
-      resolution: request.resolution,
-      ...(references.length ? { reference_images: references.map(imageBase64) } : {}),
-    };
+    const retake = request.model === retakeModelId;
+    const shot = retake ? retakeJob(request) : undefined;
+    const { workflow, input } = shot ?? imageJob(request);
     const baseUrl = bridgeUrl(this.config.baseUrl);
-    // ACT: This key correlates one invocation; Bridge mints the durable UUID and checks authorization separately.
-    const requestKey = Date.now().toString(36) + "." + Math.random().toString(36).slice(2) + "." + Math.random().toString(36).slice(2);
-    const recovery: Recovery = { baseUrl, requestKey };
-    await this.saveTaskData?.(recovery);
-    const response = await call(this, baseUrl, "/api/v1/jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Idempotency-Key": requestKey },
-      body: new Blob([JSON.stringify({ workflow, input })]),
-    });
-    const { task_id: taskId } = await response.json() as Job;
-    if (!taskIdPattern.test(taskId)) throw new Error("ComfyBridge 返回的任务 ID 无效，可按原请求键核对");
+    const key = request.other?.requestKey;
+    if (retake && (typeof key !== "string" || !taskIdPattern.test(key))) failGeneration("本地片段重拍缺少已保存的请求 ID");
+    const requestKey = retake && typeof key === "string" ? key : Date.now().toString(36) + "." + Math.random().toString(36).slice(2) + "." + Math.random().toString(36).slice(2);
+    const recovery: Recovery = { baseUrl, requestKey, ...(retake ? { retake: true } : {}) };
+    await this.saveTaskData?.(shot ? { ...recovery, retryInput: shot.input } : recovery);
+    const taskId = await submit(this, recovery, workflow, input);
     const accepted = { ...recovery, taskId };
     await this.saveTaskData?.(accepted);
     return retrieve(this, accepted);

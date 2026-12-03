@@ -1,0 +1,6 @@
+{
+  "type": "node",
+  "name": "localRetakeNode",
+  "displayName": "本地片段重拍",
+  "description": "使用完整选区复刻镜头或迁移动作，比较并回贴重拍版本"
+}
