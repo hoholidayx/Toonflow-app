@@ -1,0 +1,44 @@
+---
+name: toonflow-h3-video
+description: 在 Toonflow 画布用 H3 Omni 生成首尾帧与有序参考图视频，或从已有视频选取 4–15 秒进行本地复刻、动作迁移、选声和回贴。适用于 Toonflow 内置 Agent 和通过 Toonflow MCP 操作画布的外部 Agent。
+metadata:
+  displayName: H3 Omni 视频与本地片段重拍
+---
+
+# H3 Omni 画布操作
+
+用户提供图片并想生成新镜头时，选「首尾帧＋参考图」。用户提供原片并指定时间段、希望复刻镜头或迁移动作时，选「本地片段重拍」。设置节点、提交生成、另存成片是独立操作，按用户要求的阶段执行。
+
+## 定位画布与素材
+
+1. 外部客户端通过设置中复制的 Toonflow MCP 配置连接。调用 `getAppState({})`，从同一页面取 `connectionId`（连接项的 `id`）、`directory`、`canvasId`。画布命令需要该页面保持连接。内置 Agent 直接使用会话绑定的画布工具。
+2. 用 `findCanvasNodes` 找现有节点。需要新增时，用 `getCanvas` 的 `include: ["nodeTypes"]` 查类型，再用 `addNode` 传返回的 `type` 和 `position`。从 `getCanvasNodes` 的 `fields: ["ports","outputs"]` 查上游素材的真实输出端口。
+3. 用 `connectNodes` 提交 `connections`，每项含 `source`、`sourceHandle`、`target`、`targetHandle`。用 `getNodeTools` 传 `nodeIds: [节点ID]`，按返回的 schema 调用 `nodeTools`。缺少 `node:generateVideo` 时核对节点版本、启用状态和页面顶部的 Agent 视频生成权限。
+
+以下是外部 MCP 的 `tools/call` 参数示例。用实际连接、工作区、画布和节点 ID 替换示例值。内置 Agent 调用同名 `nodeTools`，传入 `arguments.args` 这一层即可。
+
+```json
+{
+  "name": "nodeTools",
+  "arguments": {
+    "target": { "connectionId": "<连接 ID>", "directory": "<工作区绝对路径>", "canvasId": "<画布文件>.json" },
+    "args": { "nodeId": "<重拍节点 ID>", "name": "node:setConfig", "args": { "mode": "recreate", "start": 2, "end": 7 } }
+  }
+}
+```
+
+## 首尾帧＋参考图
+
+- 图片接到 `firstFrame`、`lastFrame` 或 `referenceImages`。前两口各容纳一张；H3 Omni 三口合计上限为 11 张。保留用户提供的原图、顺序和尺寸。
+- 调 `node:getConfig({})` 读取 `models`、`config` 和按实际顺序列出的 `inputs`。选用 H3 时，将返回的 `providerId`、`modelId` 一起传入 `node:setConfig`。H3 可传 `{"resolution":"768x448"}`，或传 `{"resolution":""}` 采用默认 768×448。其他模型的时长、分辨率、比例按其能力表组合。
+- 参考图从 1 编号，首尾帧不占编号。需调整次序时，将 `inputs.referenceImages` 中每项的 `source`、`sourceHandle` 按目标顺序组成完整 `order`，调用 `node:setReferenceOrder`。先排图，再调 `node:setPrompt`，例如 `{"prompt":"让 {{ref 1}} 中的人物沿 {{ref 2}} 中的小路前行"}`。H3 适配器按该顺序传为 `<Picture 1>`、`<Picture 2>`。
+- 需要出片时调一次 `node:generateVideo({})`，随后间隔查询 `node:getGenerationStatus({})`。`running` 表示正在处理，`succeeded` 时读取 `outputs.video.value.url`。重开画布后结合已保存的 `task.state` 和输出核对结果。失败时读取 `error`，已有输出可能来自上一版；提示接单结果未知时，先核对原任务。用户要求停止时才调用 `node:cancelGeneration`。
+
+## 本地片段重拍
+
+1. 将原视频接 `source`。可选参考口为主体 `subject`、首帧 `first`、尾帧 `last`、声音 `audio`，每口一个素材。通过 `node:getConfig` 核对已接素材及两个模式各自的提示词。
+2. `node:setConfig` 的 `start`、`end` 是原片时间轴上的秒数，选区连续且长 4–15 秒。原片复刻用 `recreate`，默认从选区提取首、中、尾帧。动作迁移用 `transfer` 并连接目标主体图。该节点固定使用 `h3Omni / h3-omni-retake`，尺寸及帧数由选区生成，Bridge 需已启用相应档位。
+3. `node:setPrompt` 传 `prompt`，可附 `mode` 只改该模式的提示词。`<Video 1>` 指整段动作，`<Picture 1>` 指主体图，存在参考声音时可写 `<Audio 1>`。
+4. 调一次 `node:generateVideo({})` 后查 `node:getGenerationStatus({})`。截取素材时可能尚无 `taskId`。有未决任务时，在原工作区原画布续查同一 ID；`running` 时继续查询。遇到 `failed` 读取 `error`，并核对 `resumable`。已经成功后再调生成会创建新版本，仅在用户要另一版时执行。
+5. 从 `versions[].id` 选版本，传给 `node:selectVersion` 的 `versionId`。`node:setSound` 的 `sound` 可选 `generated`（生成声）、`original`（选区原声）或 `silent`（静音）。选声后保持画布打开，通过 `node:getGenerationStatus` 查 `postprocess`，核对回执中的 `name`、`versionId`、`sound`。等 `postprocess.status` 为 `succeeded` 后，从 `postprocess.path` 或 `outputs.video.value.url` 取片段；失败原因在 `postprocess.error`。
+6. 用户需要整片时再调 `node:joinVideo({})`，按同样方式等回贴完成，取 `outputs.fullVideo.value.url`。回贴按当前版本和声音另存完整视频，后续画布节点可直接连接对应输出口。

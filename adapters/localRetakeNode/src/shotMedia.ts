@@ -6,6 +6,14 @@ export type SoundMode = "generated" | "original" | "silent";
 export type Selection = { source: string; start: number; end: number };
 export type RetakeInputs = { subject?: NodeMediaValue; first?: NodeMediaValue; last?: NodeMediaValue; audio?: NodeMediaValue };
 
+export function validateSelection(start: number, end: number, duration = Infinity) {
+  const length = end - start;
+  if (![start, end].every(Number.isFinite) || start < 0 || end > duration + 0.000001 || length < 4 - 0.000001 || length > 15 + 0.000001) {
+    throw new Error("请选择原片内连续的 4–15 秒");
+  }
+  return length;
+}
+
 function fraction(value: unknown) {
   const [a, b = "1"] = String(value).split(/[/:]/);
   const result = Number(a) / Number(b);
@@ -36,10 +44,7 @@ export async function prepareShot(ffmpeg: BrowserFfmpegFactory, shot: Selection,
   inputs: RetakeInputs, folder: string, signal: AbortSignal) {
   const { source, start, end } = shot;
   const meta = await inspectSource(ffmpeg, source, signal);
-  const length = end - start;
-  if (![start, end].every(Number.isFinite) || start < 0 || end > meta.duration + 0.000001 || length < 4 - 0.000001 || length > 15 + 0.000001) {
-    throw new Error("请选择原片内连续的 4–15 秒");
-  }
+  const length = validateSelection(start, end, meta.duration);
   if (mode === "transfer" && !inputs.subject) throw new Error("动作迁移需要一张目标主体图");
   const frames = Math.round(length * 24);
   const duration = frames / 24;

@@ -36,16 +36,16 @@
             :loading="modelsLoading" :disabled="task.generating.value" :teleported="false">
             <el-option v-for="model in models" :key="getNodeModelKey(model)" :value="getNodeModelKey(model)" :label="model.label" />
           </el-select>
-          <el-select v-if="durations.length" v-model="data.duration" class="duration" aria-label="视频时长" :disabled="task.generating.value" :teleported="false">
-            <el-option v-for="duration in durations" :key="duration" :value="duration" :label="`${duration} 秒`" />
+          <el-select v-if="options.durations.length" v-model="data.duration" class="duration" aria-label="视频时长" :disabled="task.generating.value" :teleported="false">
+            <el-option v-for="duration in options.durations" :key="duration" :value="duration" :label="`${duration} 秒`" />
           </el-select>
           <el-input v-if="customInput" v-model="data.resolution" class="resolution" placeholder="宽×高"
             aria-label="视频分辨率（宽×高）" :disabled="task.generating.value" />
-          <el-select v-else-if="resolutions.length" v-model="data.resolution" class="resolution" aria-label="视频分辨率" :disabled="task.generating.value" :teleported="false">
-            <el-option v-for="resolution in resolutions" :key="resolution" :value="resolution" :label="resolution" />
+          <el-select v-else-if="options.resolutions.length" v-model="data.resolution" class="resolution" aria-label="视频分辨率" :disabled="task.generating.value" :teleported="false">
+            <el-option v-for="resolution in options.resolutions" :key="resolution" :value="resolution" :label="resolution" />
           </el-select>
-          <el-select v-if="!customInput && ratios.length" v-model="data.ratio" class="ratio" aria-label="视频比例" :disabled="task.generating.value" :teleported="false">
-            <el-option v-for="ratio in ratios" :key="ratio" :value="ratio" :label="ratio" />
+          <el-select v-if="!customInput && options.ratios.length" v-model="data.ratio" class="ratio" aria-label="视频比例" :disabled="task.generating.value" :teleported="false">
+            <el-option v-for="ratio in options.ratios" :key="ratio" :value="ratio" :label="ratio" />
           </el-select>
           <el-button type="primary" :disabled="task.cancelling.value || (!task.running.value && !task.pendingRecovery.value && (modelsLoading || !selectedModel || !!modelError || !!inputError || (!customInput && !data.prompt.trim())))"
             @click="handleGenerateClick">
@@ -82,7 +82,7 @@ defineOptions({
 });
 const { id, node, nodeProps, nodeEvent, outputs, files, ai } = useNode({
   label: "首尾帧＋参考图",
-  onModelsChanged: () => void loadModels(),
+  onModelsChanged: () => void loadModels(true),
 });
 type PromptModel = NonNullable<InstanceType<typeof promptInput>["$props"]["modelValue"]>;
 const data = computed(() => node.data as {
@@ -136,15 +136,27 @@ const referenceLimit = computed(() => {
 const imageCount = computed(() => groups.reduce((total, group) => total + group.references.refList.value.length, 0));
 const lifetime = new AbortController();
 let modelsReloadQueued = false;
+let modelLoad: Promise<void> | undefined;
 onScopeDispose(() => lifetime.abort());
 onMounted(() => void loadModels());
 
-async function loadModels() {
-  if (lifetime.signal.aborted) return;
-  if (modelsLoading.value) {
-    modelsReloadQueued = true;
-    return;
+function loadModels(refresh = false): Promise<void> {
+  if (modelLoad) {
+    if (refresh) modelsReloadQueued = true;
+    return modelLoad;
   }
+  modelLoad = readModels().finally(() => {
+    modelLoad = undefined;
+    if (modelsReloadQueued && !lifetime.signal.aborted) {
+      modelsReloadQueued = false;
+      return loadModels();
+    }
+    modelsLoading.value = false;
+  });
+  return modelLoad;
+}
+
+async function readModels() {
   modelsLoading.value = true;
   try {
     // ACT: 官方运行目录只返回标准字段，供应商目录保留适配器的声明。
@@ -167,12 +179,6 @@ async function loadModels() {
     modelError.value = models.value.length ? "" : "请先安装支持首尾帧与参考图的视频供应商";
   } catch {
     if (!lifetime.signal.aborted && !modelsReloadQueued) modelError.value = "无法读取视频模型，请重新打开画布";
-  } finally {
-    modelsLoading.value = false;
-    if (modelsReloadQueued) {
-      modelsReloadQueued = false;
-      void loadModels();
-    }
   }
 }
 
@@ -205,25 +211,29 @@ const inputError = computed(() => {
   }
   return "";
 });
-const mappings = computed(() => {
-  const model = selectedModel.value;
+function modelMappings(model?: FrameModel) {
   const capability = model?.frameImageInputs;
   if (imageReferences.refList.value.length && capability && 'durationResolutionMapWithReferences' in capability) {
     return capability.durationResolutionMapWithReferences;
   }
   return model?.durationResolutionMap ?? [];
-});
-const durations = computed(() => [...new Set(mappings.value.flatMap(item => item.duration))].sort((a, b) => a - b));
-const resolutions = computed(() => [...new Set(mappings.value.filter(row => data.value.duration !== undefined && row.duration.includes(data.value.duration)).flatMap(row => row.resolution))]);
-const ratios = computed(() => [...new Set(mappings.value.filter(row => row.resolution.includes(data.value.resolution)
-  && data.value.duration !== undefined && row.duration.includes(data.value.duration)).flatMap(row => row.ratio ?? []))]);
-watch([selectedModel, mappings, () => data.value.duration, () => data.value.resolution, () => data.value.ratio], () => {
-  if (!selectedModel.value) return;
-  if (data.value.duration === undefined || !durations.value.includes(data.value.duration)) data.value.duration = durations.value[0];
-  if (customInput.value) return;
-  if (!resolutions.value.includes(data.value.resolution)) data.value.resolution = resolutions.value[0] ?? "";
-  if (!ratios.value.includes(data.value.ratio)) data.value.ratio = ratios.value[0] ?? "";
-});
+}
+function modelOptions(model: FrameModel | undefined, duration: number | undefined, resolution: string, ratio: string) {
+  const rows = modelMappings(model);
+  const durations = [...new Set(rows.flatMap(row => row.duration))].sort((a, b) => a - b);
+  if (duration === undefined || !durations.includes(duration)) duration = durations[0];
+  const matching = rows.filter(row => duration !== undefined && row.duration.includes(duration));
+  const resolutions = [...new Set(matching.flatMap(row => row.resolution))];
+  const custom = model && "customResolution" in model.frameImageInputs;
+  if (!custom && !resolutions.includes(resolution)) resolution = resolutions[0] ?? "";
+  const ratios = custom ? [] : [...new Set(matching.filter(row => row.resolution.includes(resolution)).flatMap(row => row.ratio ?? []))];
+  if (!ratios.includes(ratio)) ratio = ratios[0] ?? "";
+  return { duration, resolution, ratio, durations, resolutions, ratios };
+}
+const options = computed(() => modelOptions(selectedModel.value, data.value.duration, data.value.resolution, data.value.ratio));
+watch(options, ({ duration, resolution, ratio }) => {
+  if (selectedModel.value) Object.assign(data.value, { duration, resolution, ratio });
+}, { immediate: true });
 
 function imageInput(item?: NodeInputValue) {
   return item?.dataType === "IMAGE" && item.value ? { path: item.value.url, mimeType: item.value.mimeType } : undefined;
@@ -238,42 +248,121 @@ function updateMediaAspect(event: Event) {
 
 let generation: AbortController | undefined;
 const task = useNodeGeneration(outputs, () => generation?.abort(), { ai, models });
+function readPrompt() {
+  const mentions = new Map(imageReferences.referenceMentions.value.map(item => [item.id, item.value]));
+  let missing = false;
+  const prompt = data.value.promptModel?.length ? getPromptText(data.value.promptModel, id => {
+    const value = mentions.get(id);
+    if (!value) missing = true;
+    return value ?? "";
+  }) : data.value.prompt;
+  return { prompt, missing };
+}
+function getConfig() {
+  const model = selectedModel.value;
+  const text = readPrompt();
+  const { durations, resolutions, ratios } = options.value;
+  const inputs = Object.fromEntries(groups.map(({ id, references }) => [id, references.refList.value.map(item => ({
+    source: item.source, sourceHandle: item.sourceHandle, ready: !!imageInput(item),
+  }))]));
+  return {
+    config: { ...(model && getNodeModelIdentity(model)), duration: data.value.duration, resolution: data.value.resolution, ratio: data.value.ratio },
+    models: models.value.map(item => ({ ...getNodeModelIdentity(item), label: item.label, durationResolutionMap: item.durationResolutionMap, frameImageInputs: item.frameImageInputs })),
+    durations, resolutions, ratios, inputs, prompt: text.prompt,
+    error: modelError.value || inputError.value || (text.missing ? "提示词中的参考图已移除，请重新选择" : ""),
+  };
+}
+function editable() {
+  if (task.generating.value || task.pendingRecovery.value || task.cancelling.value) throw new Error("请等待当前视频任务结束");
+}
+nodeTools.register({
+  name: "getConfig", description: "读取当前模型、可选规格、提示词及各输入端口的实际素材顺序。customResolution 模型可直接填写宽×高。",
+  parameters: z.strictObject({}),
+  async execute(_args, { signal }) {
+    await loadModels();
+    signal?.throwIfAborted();
+    return getConfig();
+  },
+});
 nodeTools.register({
   name: "setConfig",
-  description: "设置此节点的自定义视频分辨率（宽×高）。空字符串恢复默认值。",
-  parameters: z.strictObject({ resolution: z.string() }),
-  execute({ resolution }) {
-    if (!customInput.value) throw new Error("当前模型未启用自定义分辨率");
-    if (task.generating.value) throw new Error("请等待当前视频生成结束");
-    data.value.resolution = resolution;
-    return { resolution };
+  description: "设置模型和视频规格。providerId、modelId 成对传入，省略字段沿用当前有效值。自由尺寸模型可用空 resolution 恢复默认。",
+  parameters: z.strictObject({ providerId: z.string().min(1).optional(), modelId: z.string().min(1).optional(),
+    duration: z.number().positive().optional(), resolution: z.string().optional(), ratio: z.string().optional(),
+  }).refine(args => (args.providerId === undefined) === (args.modelId === undefined), "providerId 与 modelId 必须同时提供"),
+  async execute(args, { signal }) {
+    await loadModels();
+    signal?.throwIfAborted();
+    editable();
+    const model = args.modelId === undefined ? selectedModel.value : findNodeModel(models.value, { providerId: args.providerId!, modelId: args.modelId });
+    if (!model || modelError.value) throw new Error(modelError.value || "请选择 getConfig 返回的有效模型");
+    const size = args.resolution ?? (model !== selectedModel.value && "customResolution" in model.frameImageInputs ? "" : data.value.resolution);
+    const next = modelOptions(model, args.duration ?? data.value.duration, size, args.ratio ?? data.value.ratio);
+    if (args.duration !== undefined && !next.durations.includes(args.duration)) throw new Error("模型不支持该时长，请查看 getConfig");
+    if (args.resolution !== undefined && !("customResolution" in model.frameImageInputs) && !next.resolutions.includes(args.resolution)) throw new Error("当前档位不支持该分辨率");
+    if (args.ratio !== undefined && !next.ratios.includes(args.ratio)) throw new Error("当前档位不支持该比例");
+    const { duration, resolution, ratio } = next;
+    Object.assign(data.value, { model: getNodeModelKey(model), duration, resolution, ratio });
+    if (args.resolution !== undefined && Object.keys(args).length === 1) return { resolution };
+    return { ...getNodeModelIdentity(model), duration, resolution, ratio };
+  },
+});
+nodeTools.register({
+  name: "setPrompt", description: "设置多行提示词。{{ref 1}} 对应 referenceImages 列表的第一张参考图。",
+  parameters: z.strictObject({ prompt: z.string() }),
+  execute({ prompt }) {
+    editable();
+    data.value.promptModel = prompt.split("\n").map(text => [{ type: "Write", text }]);
+    data.value.prompt = prompt;
+    return { prompt };
+  },
+});
+nodeTools.register({
+  name: "setReferenceOrder", description: "对 referenceImages 的现有连线排序，按 getConfig 返回的 source、sourceHandle 提交完整列表。",
+  parameters: z.strictObject({ order: z.array(z.strictObject({ source: z.string().min(1), sourceHandle: z.string().min(1) })) }),
+  execute({ order }) {
+    editable();
+    const items = imageReferences.refList.value;
+    const sorted = order.map(key => items.find(item => item.source === key.source && item.sourceHandle === key.sourceHandle));
+    if (sorted.length !== items.length || new Set(sorted).size !== items.length || sorted.some(item => !item)) throw new Error("排序必须包含全部已连接的参考图，每个端口一次");
+    imageReferences.refList.value = sorted.filter(item => item !== undefined);
+    return { order };
+  },
+});
+nodeTools.register({
+  name: "generateVideo", description: "启动后台视频生成，已有未决任务时续查。用 getGenerationStatus 查询状态和视频输出。",
+  parameters: z.strictObject({}),
+  execute(_args, { signal }) {
+    signal?.throwIfAborted();
+    return startGeneration();
   },
 });
 async function handleGenerateClick() {
   try {
     if (task.running.value) { await task.cancel(); return; }
-    if (task.pendingRecovery.value) { await task.resume(); return; }
-    await startGeneration();
+    startGeneration();
   } catch (error) {
     if (!lifetime.signal.aborted) showNodeError(error, "视频生成失败");
   }
 }
 
-async function startGeneration() {
+function startGeneration() {
+  if (task.cancelling.value) throw new Error("任务正在取消");
+  if (task.generating.value) return { status: "running" };
+  const reportFailure = (error: unknown) => { if (!lifetime.signal.aborted) showNodeError(error, "视频生成失败"); };
+  if (task.pendingRecovery.value) {
+    void task.resume().catch(reportFailure);
+    return { status: "running" };
+  }
   const model = selectedModel.value;
   const first = imageInput(firstFrame.refList.value[0]);
   const last = imageInput(lastFrame.refList.value[0]);
-  if (!model || inputError.value || (!customInput.value && (!first || !last))) {
-    throw new Error(inputError.value || "请先连接首尾帧并选择模型");
+  if (modelsLoading.value || modelError.value || !model || inputError.value || (!customInput.value && (!first || !last))) {
+    throw new Error(modelError.value || inputError.value || "请等模型加载完成并检查输入");
   }
-  const mentions = new Map(imageReferences.referenceMentions.value.map(item => [item.id, item.value]));
-  let invalidReference = false;
-  const prompt = (data.value.promptModel?.length ? getPromptText(data.value.promptModel, referenceId => {
-    const value = mentions.get(referenceId);
-    if (!value) invalidReference = true;
-    return value ?? "";
-  }) : data.value.prompt).trim();
-  if (invalidReference) throw new Error("提示词中的参考图已移除，请重新选择");
+  const text = readPrompt();
+  if (text.missing) throw new Error("提示词中的参考图已移除，请重新选择");
+  const prompt = text.prompt.trim();
   if (!prompt && !customInput.value) throw new Error("请输入生成提示词");
   const images = imageReferences.refList.value.map(imageInput).filter(item => item !== undefined);
   const request: Omit<NodeVideoRequest, "directory"> = {
@@ -284,17 +373,16 @@ async function startGeneration() {
     other: data.value.other, outputDirectory: `assets/${id}`,
   };
   const controller = generation = new AbortController();
-  try {
-    await task.run(async directory => {
-      const signal = AbortSignal.any([controller.signal, lifetime.signal]);
-      const [result] = await task.generate("video", { ...request, directory }, signal);
-      signal.throwIfAborted();
-      if (!result) throw new Error("供应商未返回视频");
-      outputs.value.video = { dataType: "VIDEO", value: { url: result.path, mimeType: result.mimeType } };
-    });
-  } finally {
+  void task.run(async directory => {
+    const signal = AbortSignal.any([controller.signal, lifetime.signal]);
+    const [result] = await task.generate("video", { ...request, directory }, signal);
+    signal.throwIfAborted();
+    if (!result) throw new Error("供应商未返回视频");
+    outputs.value.video = { dataType: "VIDEO", value: { url: result.path, mimeType: result.mimeType } };
+  }).catch(reportFailure).finally(() => {
     if (generation === controller) generation = undefined;
-  }
+  });
+  return { status: "running" };
 }
 </script>
 
