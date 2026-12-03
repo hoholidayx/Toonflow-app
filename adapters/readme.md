@@ -9,7 +9,9 @@
 
 ## 内置 Agent 与外部客户端
 
-局域网部署从受信任的 HTTPS 页面打开目标工作区及画布。NAS 正式入口为 `https://192.168.31.250/`。内置 Agent 使用已启用的画布工具。外部客户端在「设置 → MCP」开启连接，复制当前实例的 HTTP 或 stdio 配置，调用 `getAppState({})` 取得目标页面。重新打开页面后，使用新连接的 `connectionId` 和该页的工作区、画布。视频制作大师通过 SSH 调用 NAS 容器里的官方 stdio 桥。[官方 MCP 接入与鉴权说明](../packages/mcp/README.md)
+在受信任的 HTTPS 页面打开目标工作区及画布。NAS 正式页面为 `https://192.168.31.250/`，外部 HTTP MCP 端点为 `https://192.168.31.250/mcp`。内置 Agent 使用会话绑定的画布。视频制作大师通过 SSH 调用 NAS 容器内的官方 stdio 桥，其他外部客户端可使用「设置 → MCP」提供的实例配置。[官方 MCP 接入与鉴权说明](../packages/mcp/README.md)
+
+外部客户端调用 `getAppState({})`，在 `connections` 中找到目标页面。将该项的 `id`、`state.directory`、`state.canvasId` 分别填入后续画布调用的 `target.connectionId`、`target.directory`、`target.canvasId`。页面刷新或重连后重新取值。
 
 内置 Agent 可以读取已启用的全局技能。外部客户端可用 MCP 的 `resources/list` 找到 `toonflow-h3-video/SKILL.md`，把返回的 URI 传给 `resources/read`。若客户端支持本地 Agent Skills，也可把同一份 [h3OmniVideo.md](h3OmniVideo.md) 保存为客户端技能目录内的 `toonflow-h3-video/SKILL.md`。
 
@@ -17,7 +19,9 @@
 
 ## 兼容性与隔离验收
 
-以上版本在 NAS 上以官方 Toonflow `v2.0.12`（`2112d7c`）和已批准的局域网 HTTP UUID 兼容修复 `2bc8833` 为宿主基线，通过插件开发工具构建，再经正常安装入口加载。隔离浏览器画布经外部 MCP 验证了两个节点的工具发现、参数读写、连线、参考图顺序、选区及失败状态。技能通过全局安装后可由内置 Agent 枚举，也可通过 MCP 资源读取。真实 GPU 出片和成片回贴属于带后端的验收阶段。
+两个节点在 NAS 通过插件开发工具构建，经正常安装入口加载。扩展版本 `e53ea73` 的隔离验收覆盖工具发现、参数读写、连线、参考图顺序、选区及失败状态。全局技能可由内置 Agent 枚举，也可通过 MCP 资源读取。
+
+HTTPS 迁移时，在隔离实例用同一构建对照了局域网 HTTP 和受信 HTTPS。HTTP 页面复现五项读取报 `digest` 错误，HTTPS 页面验证了分页、无效游标和 `addNode` 的完整类型提示。正式验收通过视频制作大师已有的 MCP 配置，从机器人画布读出 8 个节点、6 条连线及生成节点的 7 个函数。出片核对沿用首次联调的成功任务。
 
 ## 正式实例升级与核验
 
