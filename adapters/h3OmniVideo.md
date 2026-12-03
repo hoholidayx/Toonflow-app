@@ -11,9 +11,11 @@ metadata:
 
 ## 定位画布与素材
 
-1. 外部客户端通过设置中复制的 Toonflow MCP 配置连接。调用 `getAppState({})`，从同一页面取 `connectionId`（连接项的 `id`）、`directory`、`canvasId`。画布命令需要该页面保持连接。内置 Agent 直接使用会话绑定的画布工具。
-2. 用 `findCanvasNodes` 找现有节点。需要新增时，用 `getCanvas` 的 `include: ["nodeTypes"]` 查类型，再用 `addNode` 传返回的 `type` 和 `position`。从 `getCanvasNodes` 的 `fields: ["ports","outputs"]` 查上游素材的真实输出端口。
+1. 从受信任的 HTTPS 入口打开局域网实例的目标画布，保持页面连接。外部客户端使用设置中的 MCP 配置，调用 `getAppState({})`，从该页面取 `connectionId`（连接项的 `id`）、`directory`、`canvasId`。切换入口或刷新后重新获取三项。内置 Agent 使用会话绑定的画布工具。
+2. 用 `findCanvasNodes` 找现有节点。需要新增时，调用 `getCanvas({"include":["nodeTypes"]})`，将 `availableNodeTypes[].type` 的完整值和 `position` 传给 `addNode`。例如列表返回 `remote-imageNode` 时须保留 `remote-`。列表有 `nextCursor` 时保持原查询参数续页。从 `getCanvasNodes` 的 `fields: ["ports","outputs"]` 查上游素材的真实输出端口。
 3. 用 `connectNodes` 提交 `connections`，每项含 `source`、`sourceHandle`、`target`、`targetHandle`。用 `getNodeTools` 传 `nodeIds: [节点ID]`，按返回的 schema 调用 `nodeTools`。缺少 `node:generateVideo` 时核对节点版本、启用状态和页面顶部的 Agent 视频生成权限。
+
+五个画布读取工具同时报 `reading 'digest'` 时，核对被控浏览器的地址和证书信任。保存当前操作后从 HTTPS 重开画布，重新绑定连接。若 `addCanvas`、`renameCanvas` 或 `switchCanvas` 在返回概览时报错，先用 `getAppState` 和 `getCanvas({"include":["canvases"]})` 核实实际画布，再决定是否重试。
 
 以下是外部 MCP 的 `tools/call` 参数示例。用实际连接、工作区、画布和节点 ID 替换示例值。内置 Agent 调用同名 `nodeTools`，传入 `arguments.args` 这一层即可。
 
