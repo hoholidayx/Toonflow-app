@@ -328,7 +328,7 @@ nodeTools.register({
 });
 nodeTools.register({
   name: "setConfig",
-  description: "设置模型和视频规格。providerId、modelId 成对传入，省略字段沿用当前有效值。自由尺寸模型可用空 resolution 恢复默认。",
+  description: "设置模型和视频规格。providerId、modelId 成对传入，省略字段沿用当前有效值。自由尺寸模型通过 resolution 指定画幅，省略 ratio，可用空 resolution 恢复默认。",
   parameters: z.strictObject({ providerId: z.string().min(1).optional(), modelId: z.string().min(1).optional(),
     duration: z.number().positive().optional(), resolution: z.string().optional(), ratio: z.string().optional(),
   }).refine(args => (args.providerId === undefined) === (args.modelId === undefined), "providerId 与 modelId 必须同时提供"),
@@ -338,15 +338,19 @@ nodeTools.register({
     editable();
     const model = args.modelId === undefined ? selectedModel.value : findNodeModel(models.value, { providerId: args.providerId!, modelId: args.modelId });
     if (!model || modelError.value) throw new Error(modelError.value || "请选择 getConfig 返回的有效模型");
-    const size = args.resolution ?? (model !== selectedModel.value && "customResolution" in model.frameImageInputs ? "" : data.value.resolution);
+    const customResolution = "customResolution" in model.frameImageInputs;
+    const size = args.resolution ?? (model !== selectedModel.value && customResolution ? "" : data.value.resolution);
     const next = modelOptions(model, args.duration ?? data.value.duration, size, args.ratio ?? data.value.ratio);
     if (args.duration !== undefined && !next.durations.includes(args.duration)) throw new Error("模型不支持该时长，请查看 getConfig");
-    if (args.resolution !== undefined && !("customResolution" in model.frameImageInputs) && !next.resolutions.includes(args.resolution)) throw new Error("当前档位不支持该分辨率");
-    if (args.ratio !== undefined && !next.ratios.includes(args.ratio)) throw new Error("当前档位不支持该比例");
+    if (!customResolution && args.resolution !== undefined && !next.resolutions.includes(args.resolution)) throw new Error("当前档位不支持该分辨率");
+    if (!customResolution && args.ratio !== undefined && !next.ratios.includes(args.ratio)) throw new Error("当前档位不支持该比例");
     const { duration, resolution, ratio } = next;
     Object.assign(data.value, { model: getNodeModelKey(model), duration, resolution, ratio });
     if (args.resolution !== undefined && Object.keys(args).length === 1) return { resolution };
-    return { ...getNodeModelIdentity(model), duration, resolution, ratio };
+    const warning = customResolution && args.resolution === undefined && args.ratio?.trim()
+      ? "画幅由 resolution 决定，请传入宽×高"
+      : undefined;
+    return { ...getNodeModelIdentity(model), duration, resolution, ratio, ...(warning ? { warning } : {}) };
   },
 });
 nodeTools.register({

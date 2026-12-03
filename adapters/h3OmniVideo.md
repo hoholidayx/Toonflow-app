@@ -34,6 +34,7 @@ metadata:
 - 先调 `node:getConfig({})` 确认实例提供的规格。仍只列出 768×448 的旧实例使用双帧和原有素材规格。下述单帧与降档能力要求首尾帧节点 1.3.0、H3 Omni 适配器 1.6.0，以及已启用对应档位的 Bridge。
 - 按用途把图片接到 `firstFrame`、`lastFrame` 或 `referenceImages`。至少连接首帧或尾帧，单帧只接用户指定的那一端。首尾帧各容纳一张，独立参考图最多 9 张，合计最多 11 张。传原图及原顺序，Bridge 会将任务工作图最长边缩到 2048 px 以内并保留宽高比。
 - 调 `node:getConfig({})` 读取 `models`、`resolutions` 和按实际顺序列出的 `inputs`。选 H3 时，将 `providerId`、`modelId` 一起传入 `node:setConfig`。横屏有 768×448、1280×720，竖屏有 448×768、720×1280，方形有 576×576、768×768。也可传自定义宽高，例如 `{"resolution":"1280x720"}`，或用 `{"resolution":""}` 恢复默认 768×448。Bridge 将成片限制在 1280 px 长边以内，按同画幅和本机已验收的资源档位选取实际尺寸。
+- H3 Omni 的画幅由 `resolution` 的宽高决定，调用 `node:setConfig` 时省略 `ratio`。例如自定义 9:16 竖屏可传 `{"providerId":"h3Omni","modelId":"h3-omni","resolution":"576x1024"}`。新版 Bridge 在同画幅的宽高与图片数范围内保留自定义偶数尺寸，超限等比缩小并返回实际尺寸。节点 1.3.1 在提供宽高时接受旧调用附带的 `ratio`，只有比例时会提示填写宽高。
 - 参考图从 1 编号，首尾帧不占编号。需调整次序时，将 `inputs.referenceImages` 中每项的 `source`、`sourceHandle` 按目标顺序组成完整 `order`，调用 `node:setReferenceOrder`。先排图，再调 `node:setPrompt`，例如 `{"prompt":"让 {{ref 1}} 中的人物沿 {{ref 2}} 中的小路前行"}`。H3 适配器按该顺序传为 `<Picture 1>`、`<Picture 2>`。
 - 需要出片时调一次 `node:generateVideo({})`，随后间隔查询 `node:getGenerationStatus({})`，记录 `task.taskId`。`status: "running"` 表示页面正在生成或恢复。原任务的 `task.state` 为 `succeeded` 且已有 `outputs.video.value.url` 时，读取成片，再用 `node:getConfig({})` 的 `preparation.actualResolution` 和 `preparation.warnings` 核对尺寸与缩放。重开画布后页面状态可能是 `idle`，继续用原 `task.taskId`、`task.state` 和输出核对结果。失败时读取 `error`，已有输出可能来自上一版。接单结果未知时先复查原任务，用户要求停止时才调用 `node:cancelGeneration`。
 

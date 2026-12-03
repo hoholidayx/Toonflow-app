@@ -6,6 +6,8 @@
 
 H3 Omni 的三个图片口合计最多 11 张，参考图最多 9 张。可选择横屏 768×448、1280×720，竖屏 448×768、720×1280，或方形 576×576、768×768。可自定义宽×高，留空使用 768×448。Bridge 等比缩小超限的任务图片，最长边为 2048 px。成片最长边为 1280 px，并受目标机已验收档位约束。接单后节点显示实际尺寸和缩放告警，工作区原素材仍按原格式保存。
 
+在 Bridge 配置的同画幅宽高和图片数范围内，自定义偶数尺寸原样出片，例如 576×1024。超限按比例缩小，奇数边向下对齐为偶数，最短边为 32 px。
+
 ## Agent 与 MCP
 
 从 1.2.0 起，内置 Agent 和外部 MCP 客户端共享以下节点操作。先用 `getNodeTools` 查询当前节点，再经 `nodeTools` 调用。
@@ -13,7 +15,7 @@ H3 Omni 的三个图片口合计最多 11 张，参考图最多 9 张。可选�
 | 节点函数 | 参数与结果 |
 | --- | --- |
 | `node:getConfig` | 无参数。返回当前配置、预设、提示词、三个输入口的就绪状态，以及最近任务的 `preparation`（实际尺寸和告警）。 |
-| `node:setConfig` | 可同时指定 `providerId` 与 `modelId`，也可只改 `duration`、`resolution` 或模型支持的 `ratio`。沿用原来的单字段调用 `{"resolution":""}` 可恢复 H3 默认尺寸。 |
+| `node:setConfig` | 可同时指定 `providerId` 与 `modelId`，也可只改 `duration`、`resolution` 或模型支持的 `ratio`。自由尺寸模型通过 `resolution` 设定画幅，省略 `ratio`。传 `{"resolution":""}` 可恢复 H3 默认尺寸。 |
 | `node:setReferenceOrder` | `order` 是已连接参考图的完整列表，每项传 `source` 和 `sourceHandle`。 |
 | `node:setPrompt` | 传 `prompt`。用 `{{ref 1}}` 按参考图当前顺序编号，支持换行。 |
 | `node:generateVideo` | 无参数。启动或续查后返回 `running`。 |
