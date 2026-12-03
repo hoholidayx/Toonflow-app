@@ -23,11 +23,17 @@
             <span class="inputTitle">{{ group.label }}{{ group.id === 'referenceImages' && referenceLimit !== undefined ? ` · ${group.references.refList.value.length}/${referenceLimit}` : '' }}</span>
             <referenceItem v-if="group.references.refList.value.length" v-model="group.references.refList.value"
               @preview="group.references.setReferencePreview" @remove="group.references.removeReference" />
-            <span v-else class="inputEmpty">{{ group.id === 'referenceImages' ? '可选' : '待连接' }}</span>
+            <span v-else class="inputEmpty">{{ group.id === 'referenceImages' || (isOmni && hasFrame) ? '可选' : '待连接' }}</span>
           </section>
         </div>
         <p v-if="customInput" class="inputCount">图片合计 {{ imageCount }}/{{ customInput.maxTotalImages }} 张</p>
         <p v-if="modelError || inputError" class="errorText" role="status">{{ modelError || inputError }}</p>
+        <div v-if="preparation" role="status" class="generationDetails">
+          <p>本次成片尺寸 {{ preparation.actualResolution.replace("x", "×") }}</p>
+          <ul v-if="generationWarnings.length">
+            <li v-for="warning in generationWarnings" :key="warning">{{ warning }}</li>
+          </ul>
+        </div>
         <promptInput v-model="data.promptModel" v-model:text="data.prompt" :references="imageReferences.referenceMentions.value"
           :materials="imageReferences.materialMentions.value" :selectMaterial="imageReferences.selectMaterialReference"
           :selectAsset="imageReferences.selectAssetReference" expandable />
@@ -38,6 +44,11 @@
           </el-select>
           <el-select v-if="options.durations.length" v-model="data.duration" class="duration" aria-label="视频时长" :disabled="task.generating.value" :teleported="false">
             <el-option v-for="duration in options.durations" :key="duration" :value="duration" :label="`${duration} 秒`" />
+          </el-select>
+          <el-select v-if="isOmni" :modelValue="options.resolutions.includes(data.resolution) ? data.resolution : ''"
+            class="preset" placeholder="画幅预设" aria-label="画幅预设" :disabled="task.generating.value" :teleported="false"
+            @update:modelValue="data.resolution = $event">
+            <el-option v-for="resolution in options.resolutions" :key="resolution" :value="resolution" :label="presetLabel(resolution)" />
           </el-select>
           <el-input v-if="customInput" v-model="data.resolution" class="resolution" placeholder="宽×高"
             aria-label="视频分辨率（宽×高）" :disabled="task.generating.value" />
@@ -88,6 +99,7 @@ type PromptModel = NonNullable<InstanceType<typeof promptInput>["$props"]["model
 const data = computed(() => node.data as {
   model: string; prompt: string; promptModel: PromptModel;
   duration?: number; resolution: string; ratio: string; other?: Record<string, unknown>;
+  mediaTask?: { providerData?: { preparation?: unknown } };
 });
 data.value.model ??= "";
 data.value.prompt ??= "";
@@ -117,6 +129,15 @@ const providerListSchema = z.object({
   code: z.literal(200),
   data: z.array(z.object({ id: z.string(), models: z.array(z.object({ id: z.string(), frameImageInputs: z.unknown().optional() })) })),
 });
+const resolutionSchema = z.string().regex(/^[1-9]\d{0,8}x[1-9]\d{0,8}$/);
+const warningSize = { from: resolutionSchema, to: resolutionSchema };
+const preparationSchema = z.object({
+  requestedResolution: resolutionSchema, actualResolution: resolutionSchema,
+  warnings: z.array(z.discriminatedUnion("code", [
+    z.object({ code: z.literal("resolution_adjusted"), ...warningSize }),
+    z.object({ code: z.literal("image_resized"), ...warningSize, slot: z.string().regex(/^(?:first_png|last_png|reference_png_[0-8])$/) }),
+  ])).max(12),
+});
 type FrameModel = NodeMediaModel & {
   durationResolutionMap: z.infer<typeof durationMapSchema>;
   frameImageInputs: z.infer<typeof frameImageInputsSchema>;
@@ -125,6 +146,19 @@ const models = shallowRef<FrameModel[]>([]);
 const modelsLoading = ref(false);
 const modelError = ref("");
 const selectedModel = computed(() => findNodeModel(models.value, data.value.model));
+const isOmni = computed(() => selectedModel.value?.providerId === "h3Omni" && selectedModel.value.modelId === "h3-omni");
+const hasFrame = computed(() => !!(firstFrame.refList.value.length || lastFrame.refList.value.length));
+const preparation = computed(() => isOmni.value
+  ? preparationSchema.safeParse(data.value.mediaTask?.providerData?.preparation).data
+  : undefined);
+const generationWarnings = computed(() => (preparation.value?.warnings ?? []).map(warning => {
+  const { from, to } = warning;
+  const size = to.replace("x", "×");
+  if (warning.code === "resolution_adjusted") return `成片尺寸已从 ${from.replace("x", "×")} 调整到 ${size}`;
+  const { slot } = warning;
+  const label = slot === "first_png" ? "首帧" : slot === "last_png" ? "尾帧" : `参考图 ${Number(slot.slice(-1)) + 1}`;
+  return from === to ? `${label}已压缩（${size}）` : `${label}已从 ${from.replace("x", "×")} 缩小到 ${size}`;
+}));
 const customInput = computed(() => {
   const capability = selectedModel.value?.frameImageInputs;
   return capability && 'customResolution' in capability ? capability : undefined;
@@ -199,6 +233,7 @@ nodeEvent.on("canConnect", (connection, context) => {
 });
 const inputError = computed(() => {
   if (!selectedModel.value) return data.value.model && !modelsLoading.value ? "当前视频模型不可用，请重新选择" : "";
+  if (isOmni.value && !hasFrame.value) return "请至少连接首帧或尾帧";
   if (customInput.value && imageCount.value > customInput.value.maxTotalImages) {
     return `首帧、尾帧和参考图合计最多 ${customInput.value.maxTotalImages} 张，请移除多余素材`;
   }
@@ -231,6 +266,12 @@ function modelOptions(model: FrameModel | undefined, duration: number | undefine
   return { duration, resolution, ratio, durations, resolutions, ratios };
 }
 const options = computed(() => modelOptions(selectedModel.value, data.value.duration, data.value.resolution, data.value.ratio));
+function presetLabel(resolution: string) {
+  const [width, height] = resolution.split("x").map(Number);
+  if (!width || !height) return resolution;
+  const shape = width === height ? "方形" : width > height ? "横屏" : "竖屏";
+  return `${shape} ${width}×${height}`;
+}
 watch(options, ({ duration, resolution, ratio }) => {
   if (selectedModel.value) Object.assign(data.value, { duration, resolution, ratio });
 }, { immediate: true });
@@ -269,6 +310,7 @@ function getConfig() {
     config: { ...(model && getNodeModelIdentity(model)), duration: data.value.duration, resolution: data.value.resolution, ratio: data.value.ratio },
     models: models.value.map(item => ({ ...getNodeModelIdentity(item), label: item.label, durationResolutionMap: item.durationResolutionMap, frameImageInputs: item.frameImageInputs })),
     durations, resolutions, ratios, inputs, prompt: text.prompt,
+    ...(preparation.value ? { preparation: preparation.value } : {}),
     error: modelError.value || inputError.value || (text.missing ? "提示词中的参考图已移除，请重新选择" : ""),
   };
 }
@@ -276,7 +318,7 @@ function editable() {
   if (task.generating.value || task.pendingRecovery.value || task.cancelling.value) throw new Error("请等待当前视频任务结束");
 }
 nodeTools.register({
-  name: "getConfig", description: "读取当前模型、可选规格、提示词及各输入端口的实际素材顺序。customResolution 模型可直接填写宽×高。",
+  name: "getConfig", description: "读取当前模型、可选规格、提示词、素材顺序及最近任务的尺寸和压缩告警。customResolution 模型可直接填写宽×高。",
   parameters: z.strictObject({}),
   async execute(_args, { signal }) {
     await loadModels();
@@ -417,9 +459,15 @@ function startGeneration() {
 .inputEmpty { color: var(--el-text-color-secondary); }
 .inputCount { margin: 0; color: var(--el-text-color-secondary); font-size: 12px; }
 .errorText { margin: 0; color: var(--el-color-danger); font-size: 12px; }
+.generationDetails {
+  font-size: 12px;
+  p { margin: 0; color: var(--el-text-color-secondary); }
+  ul { margin: 4px 0 0; padding-inline-start: 18px; color: var(--el-color-warning-dark-2); }
+}
 .toolbar { display: flex; gap: 6px; align-items: center; }
 .model { flex: 1; min-width: 120px; }
 .duration { width: 82px; }
+.preset { width: 156px; }
 .resolution { width: 111px; }
 .ratio { width: 82px; }
 </style>

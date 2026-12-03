@@ -1,6 +1,6 @@
 ---
 name: toonflow-h3-video
-description: 在 Toonflow 画布用 H3 Omni 生成首尾帧与有序参考图视频，或从已有视频选取 4–15 秒进行本地复刻、动作迁移、选声和回贴。适用于 Toonflow 内置 Agent 和通过 Toonflow MCP 操作画布的外部 Agent。
+description: 在 Toonflow 画布用 H3 Omni 从单首帧、单尾帧或双帧与有序参考图生成视频，选择横屏、竖屏或方形，也可从已有视频选取 4–15 秒进行本地复刻、动作迁移、选声和回贴。适用于 Toonflow 内置 Agent 和通过 Toonflow MCP 操作画布的外部 Agent。
 metadata:
   displayName: H3 Omni 视频与本地片段重拍
 ---
@@ -31,10 +31,11 @@ metadata:
 
 ## 首尾帧＋参考图
 
-- 图片接到 `firstFrame`、`lastFrame` 或 `referenceImages`。前两口各容纳一张；H3 Omni 三口合计上限为 11 张。保留用户提供的原图、顺序和尺寸。
-- 调 `node:getConfig({})` 读取 `models`、`config` 和按实际顺序列出的 `inputs`。选用 H3 时，将返回的 `providerId`、`modelId` 一起传入 `node:setConfig`。H3 可传 `{"resolution":"768x448"}`，或传 `{"resolution":""}` 采用默认 768×448。其他模型的时长、分辨率、比例按其能力表组合。
+- 先调 `node:getConfig({})` 确认实例提供的规格。仍只列出 768×448 的旧实例使用双帧和原有素材规格。下述单帧与降档能力要求首尾帧节点 1.3.0、H3 Omni 适配器 1.6.0，以及已启用对应档位的 Bridge。
+- 按用途把图片接到 `firstFrame`、`lastFrame` 或 `referenceImages`。至少连接首帧或尾帧，单帧只接用户指定的那一端。首尾帧各容纳一张，独立参考图最多 9 张，合计最多 11 张。传原图及原顺序，Bridge 会将任务工作图最长边缩到 2048 px 以内并保留宽高比。
+- 调 `node:getConfig({})` 读取 `models`、`resolutions` 和按实际顺序列出的 `inputs`。选 H3 时，将 `providerId`、`modelId` 一起传入 `node:setConfig`。横屏有 768×448、1280×720，竖屏有 448×768、720×1280，方形有 576×576、768×768。也可传自定义宽高，例如 `{"resolution":"1280x720"}`，或用 `{"resolution":""}` 恢复默认 768×448。Bridge 将成片限制在 1280 px 长边以内，按同画幅和本机已验收的资源档位选取实际尺寸。
 - 参考图从 1 编号，首尾帧不占编号。需调整次序时，将 `inputs.referenceImages` 中每项的 `source`、`sourceHandle` 按目标顺序组成完整 `order`，调用 `node:setReferenceOrder`。先排图，再调 `node:setPrompt`，例如 `{"prompt":"让 {{ref 1}} 中的人物沿 {{ref 2}} 中的小路前行"}`。H3 适配器按该顺序传为 `<Picture 1>`、`<Picture 2>`。
-- 需要出片时调一次 `node:generateVideo({})`，随后间隔查询 `node:getGenerationStatus({})`。`running` 表示正在处理，`succeeded` 时读取 `outputs.video.value.url`。重开画布后结合已保存的 `task.state` 和输出核对结果。失败时读取 `error`，已有输出可能来自上一版；提示接单结果未知时，先核对原任务。用户要求停止时才调用 `node:cancelGeneration`。
+- 需要出片时调一次 `node:generateVideo({})`，随后间隔查询 `node:getGenerationStatus({})`，记录 `task.taskId`。`status: "running"` 表示页面正在生成或恢复。原任务的 `task.state` 为 `succeeded` 且已有 `outputs.video.value.url` 时，读取成片，再用 `node:getConfig({})` 的 `preparation.actualResolution` 和 `preparation.warnings` 核对尺寸与缩放。重开画布后页面状态可能是 `idle`，继续用原 `task.taskId`、`task.state` 和输出核对结果。失败时读取 `error`，已有输出可能来自上一版。接单结果未知时先复查原任务，用户要求停止时才调用 `node:cancelGeneration`。
 
 ## 本地片段重拍
 
