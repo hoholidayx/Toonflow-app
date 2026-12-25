@@ -3,7 +3,7 @@ name: toonflow-h3-video
 description: 在 Toonflow 画布用 H3 Omni 或两步 H3 DWD 生成视频，可用首尾帧、Omni 独立参考图和 DWD 音轨开关，选择横屏、竖屏或方形，也可从已有视频选取 4–15 秒进行本地复刻、动作迁移、选声和回贴。适用于 Toonflow 内置 Agent 和通过 Toonflow MCP 操作画布的外部 Agent。
 metadata:
   displayName: H3 视频与本地片段重拍
-  version: "1.6.1"
+  version: "1.7.0"
 ---
 
 # H3 视频画布操作
@@ -35,9 +35,9 @@ metadata:
 - 调 `node:getConfig({})` 读取当前模型、尺寸预设和已连接的 `inputs`。模型支持纯参考图时，可只接 `referenceImages`。需要指定开头或结尾时才接 `firstFrame` 或 `lastFrame`。三口至少接一张图片，首尾帧各一张，独立参考图最多 9 张，合计最多 11 张。
 - 用户指定两步 DWD 时，在 `node:setConfig` 传 `{"providerId":"h3Omni","modelId":"h3-dwd","resolution":"","ratio":"","generateAudio":true}`。DWD 至少接一张首帧或尾帧，可同时接两张。独立参考图需要用 Omni，或按用户意图移除参考图连线后再生成。
 - DWD 的 `generateAudio` 默认为 `true`。只有明确要求静音时才设 `false`，复用旧节点时通过 `node:getConfig` 核对开关。填写音轨参数不需要另外附声音文件。最近任务的回执在 `preparation.generateAudio` 显示实际选项。
-- 本次新生成未指定输出尺寸时，先试跑约 480p。切换到 H3 模型会清除上个模型的尺寸和画幅。复用同模型的旧节点时，用 `node:setConfig` 传 `{"resolution":"","ratio":""}` 恢复按素材推断。Omni 支持部署已验收的画幅，可传 `16:9`、`9:16`、`1:1` 或自定义宽高比。DWD 试跑支持 `16:9` 和 `9:16` 及等价比例，例如 `18:32`，对应 864×486 和 486×864。目标 Bridge 需要显式宽高才能保留画幅时，先向用户确认尺寸。
-- 用户明确指定分辨率或要求升格时，选择对应预设或填 `resolution`。Omni 可填 `576x1024` 或 `700x700` 等实测预算允许的尺寸，DWD 显式竖屏升格用 `720x1280`。宽高决定画幅。通过实测资源校验的偶数尺寸原样交付，奇数边对齐到最近可用偶数，原因在回执中。
-- 按原顺序提交全部原图。Bridge 在任务副本等比缩放，按成片尺寸、帧数、处理后素材总像素及模型编码像素共同放行。遇到超限时读 Bridge 返回的触发项与建议尺寸。需要改变用户明确指定的尺寸时，先请用户选择建议尺寸再提交。
+- 本次新生成未指定输出尺寸时，先试跑约 480p。切换到 H3 模型会清除上个模型的尺寸和画幅。复用同模型的旧节点时，用 `node:setConfig` 传 `{"resolution":"","ratio":""}` 恢复按素材推断。Omni 和 DWD 均可传 `16:9`、`9:16`、`1:1` 或自定义比例。DWD 自定义画幅与尺寸需要 Bridge 0.28.0。
+- 用户明确指定分辨率或要求升格时，选择对应预设或填 `resolution`，例如 `576x1024`、`700x700`。宽高决定画幅。通过所选模型实测预算校验的偶数尺寸原样交付，奇数边对齐到最近偶数，原因在回执中。
+- 按原顺序提交全部原图，Bridge 在任务副本等比缩放。Omni 和 DWD 各自用实测资源档位校验，DWD 的首尾帧像素预算按请求的内部渲染面积计算。遇到超限时读 Bridge 返回的触发项与建议尺寸。需要改变用户明确指定的尺寸时，先请用户选择建议尺寸再提交。
 - Windows 正式 Bridge 的 Omni 普通视频和 DWD 默认交付 124 帧、24 fps 的有声 MP4，带 32 kHz 立体声 H3 生成音轨。仅提交图片即可生成声音。超过 180 秒标为慢速，600 秒是实测档位的准入估算上限。
 - 参考图从 1 编号，首尾帧不占编号。需调整次序时，将 `inputs.referenceImages` 中每项的 `source`、`sourceHandle` 按目标顺序组成完整 `order`，调用 `node:setReferenceOrder`。先排图，再调 `node:setPrompt`，例如 `{"prompt":"让 {{ref 1}} 中的人物沿 {{ref 2}} 中的小路前行"}`。H3 适配器按该顺序传为 `<Picture 1>`、`<Picture 2>`。
 - 需要出片时调一次 `node:generateVideo({})`，随后间隔查询 `node:getGenerationStatus({})`，记录 `task.taskId`。`status: "running"` 表示页面正在生成或恢复。原任务的 `task.state` 为 `succeeded` 且已有 `outputs.video.value.url` 时，读取成片，再用 `node:getConfig({})` 的 `preparation` 核对成片尺寸、内部渲染尺寸、调整原因及慢速标记。重开画布后页面状态可能是 `idle`，继续用原 `task.taskId`、`task.state` 和输出核对结果。失败时读取 `error`，已有输出可能来自上一版。接单结果未知时先复查原任务，用户要求停止时才调用 `node:cancelGeneration`。

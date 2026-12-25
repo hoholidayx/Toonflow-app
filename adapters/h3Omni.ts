@@ -288,7 +288,7 @@ function retakeJob(request: OmniRequest) {
 export default {
   id: "h3Omni",
   label: "ComfyBridge · H3 Omni / DWD",
-  version: "1.9.1",
+  version: "1.10.0",
   readme: "在「首尾帧＋参考图」节点使用 H3 Omni 或两步 H3 DWD。DWD 使用单首帧、单尾帧或双帧，生成音轨默认开启，可显式关闭。首尾帧各一张，独立参考图最多 9 张，合计最多 11 张。已启用实测档位的 Bridge 在尺寸留空时按画幅生成约 480p。可选择预设或填宽×高，Bridge 按素材总像素及渲染和编码开销放行。回执包含成片尺寸、调整原因与慢速提示。输入 @ 引用参考图。普通视频为 124 帧、24 fps。「本地片段重拍」使用独立模型，支持已启用的 4–15 秒整段档位。",
   rules: [
     { type: "input", field: "baseUrl", title: "Bridge 地址", value: "" },
@@ -317,8 +317,9 @@ export default {
     audio: "optional",
     mode: ["startEndRequired"],
     durationResolutionMap: [
-      { duration: [5], resolution: ["864x486"], ratio: ["16:9"] },
-      { duration: [5], resolution: ["486x864", "720x1280"], ratio: ["9:16"] },
+      { duration: [5], resolution: ["864x486", "1024x576", "1280x720"], ratio: ["16:9"] },
+      { duration: [5], resolution: ["486x864", "576x1024", "720x1280"], ratio: ["9:16"] },
+      { duration: [5], resolution: ["480x480", "700x700"], ratio: ["1:1"] },
     ],
     frameImageInputs: {
       customResolution: true,

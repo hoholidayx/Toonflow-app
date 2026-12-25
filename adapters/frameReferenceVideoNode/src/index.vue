@@ -62,7 +62,7 @@
             <el-option v-for="resolution in options.resolutions" :key="resolution" :value="resolution" :label="resolution" />
           </el-select>
           <el-select v-if="options.ratios.length" v-model="data.ratio" class="ratio" placeholder="按素材画幅"
-            aria-label="视频比例" :clearable="isH3" :filterable="isH3" :allowCreate="isOmni"
+            aria-label="视频比例" :clearable="isH3" :filterable="isH3" :allowCreate="isH3"
             :disabled="task.generating.value" :teleported="false">
             <el-option v-for="ratio in options.ratios" :key="ratio" :value="ratio" :label="ratio" />
           </el-select>
@@ -169,7 +169,6 @@ function isDwdModel(model: FrameModel | undefined) {
 }
 const isH3 = computed(() => isH3Model(selectedModel.value));
 const isDwd = computed(() => isDwdModel(selectedModel.value));
-const isOmni = computed(() => isH3.value && !isDwd.value);
 const generateAudio = computed({
   get: () => data.value.generateAudio !== false,
   set: (value: boolean) => { data.value.generateAudio = value; },
@@ -310,15 +309,7 @@ function modelOptions(model: FrameModel | undefined, duration: number | undefine
   const ratios = [...new Set(matching.filter(row => custom ? h3 && !resolution.trim() : row.resolution.includes(resolution))
     .flatMap(row => row.ratio ?? []))];
   if (h3 && !resolution.trim() && aspectRatioPattern.test(ratio) && !ratios.includes(ratio)) {
-    if (isDwdModel(model)) {
-      const [width, height] = ratio.split(":").map(Number);
-      ratio = ratios.find(option => {
-        const [w, h] = option.split(":").map(Number);
-        return width * h === height * w;
-      }) ?? "";
-    } else {
-      ratios.push(ratio);
-    }
+    ratios.push(ratio);
   }
   if (!ratios.includes(ratio)) ratio = custom ? "" : (ratios[0] ?? "");
   return { duration, resolution, ratio, durations, resolutions, ratios };
@@ -387,7 +378,7 @@ nodeTools.register({
 });
 nodeTools.register({
   name: "setConfig",
-  description: "设置模型和视频规格。providerId、modelId 成对传入。H3 默认按目标画幅约 480p 试跑。只有用户明确要求尺寸或升格时才设置 resolution，传空字符串恢复试跑。DWD 的 generateAudio 默认开启，设为 false 可生成静音片。",
+  description: "设置模型和视频规格。providerId、modelId 成对传入。Omni 和 DWD 默认按目标画幅约 480p 试跑。明确要求尺寸或升格时可传自定义宽高，由 Bridge 校验实测预算。传空 resolution 恢复试跑。DWD 的 generateAudio 默认开启，设为 false 可生成静音片。",
   parameters: z.strictObject({ providerId: z.string().min(1).optional(), modelId: z.string().min(1).optional(),
     duration: z.number().positive().optional(),
     generateAudio: z.boolean().optional().describe("仅 H3 DWD 支持。默认为 true，false 生成无音轨 MP4"),
@@ -411,9 +402,6 @@ nodeTools.register({
     const next = modelOptions(model, args.duration ?? data.value.duration, size, args.ratio ?? (resetSize ? "" : data.value.ratio));
     if (args.duration !== undefined && !next.durations.includes(args.duration)) throw new Error("模型不支持该时长，请查看 getConfig");
     if (!customResolution && args.resolution !== undefined && !next.resolutions.includes(args.resolution)) throw new Error("当前档位不支持该分辨率");
-    if (dwd && args.ratio && !size.trim() && !next.ratio) {
-      throw new Error("所选画幅没有 H3 DWD 试跑档位，请查看 getConfig");
-    }
     if (!customResolution && args.ratio !== undefined && !next.ratios.includes(args.ratio)) throw new Error("当前档位不支持该比例");
     const { duration, resolution, ratio } = next;
     Object.assign(data.value, { model: getNodeModelKey(model), duration, resolution, ratio });
