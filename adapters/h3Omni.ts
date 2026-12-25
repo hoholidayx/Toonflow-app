@@ -288,7 +288,7 @@ function retakeJob(request: OmniRequest) {
 export default {
   id: "h3Omni",
   label: "ComfyBridge · H3 Omni / DWD",
-  version: "1.9.0",
+  version: "1.9.1",
   readme: "在「首尾帧＋参考图」节点使用 H3 Omni 或两步 H3 DWD。DWD 使用单首帧、单尾帧或双帧，生成音轨默认开启，可显式关闭。首尾帧各一张，独立参考图最多 9 张，合计最多 11 张。已启用实测档位的 Bridge 在尺寸留空时按画幅生成约 480p。可选择预设或填宽×高，Bridge 按素材总像素及渲染和编码开销放行。回执包含成片尺寸、调整原因与慢速提示。输入 @ 引用参考图。普通视频为 124 帧、24 fps。「本地片段重拍」使用独立模型，支持已启用的 4–15 秒整段档位。",
   rules: [
     { type: "input", field: "baseUrl", title: "Bridge 地址", value: "" },
@@ -338,9 +338,17 @@ export default {
     if (request.model === dwdModelId && !request.resolution && request.ratio) {
       Object.assign(input, { aspect_ratio: request.ratio });
     } else if (!retake && !request.resolution && request.ratio) {
-      const capabilities = await call(this, baseUrl, capabilitiesPath);
-      if (capabilities.ok) Object.assign(input, { aspect_ratio: request.ratio });
-      await capabilities.body?.cancel();
+      let supportsAspectRatio: boolean;
+      try {
+        const capabilities = await call(this, baseUrl, capabilitiesPath);
+        supportsAspectRatio = capabilities.ok;
+        await capabilities.body?.cancel();
+      } catch (cause) {
+        this.signal?.throwIfAborted();
+        failGeneration(`未提交视频。无法查询 Bridge 的画幅能力：${cause instanceof Error ? cause.message : String(cause)}`);
+      }
+      if (!supportsAspectRatio) failGeneration("未提交视频。此 Bridge 需要显式指定成片宽×高才能保留所选画幅。");
+      Object.assign(input, { aspect_ratio: request.ratio });
     }
     const key = request.other?.requestKey;
     if (retake && (typeof key !== "string" || !taskIdPattern.test(key))) failGeneration("本地片段重拍缺少已保存的请求 ID");

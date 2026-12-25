@@ -30,7 +30,7 @@
         <p v-if="modelError || inputError" class="errorText" role="status">{{ modelError || inputError }}</p>
         <div v-if="preparation" role="status" class="generationDetails">
           <p>本次成片尺寸 {{ preparation.actualResolution.replace("x", "×") }}</p>
-          <p v-if="preparation.renderAdjustment === 'h3_render_grid' && preparation.renderResolution">
+          <p v-if="preparation.renderResolution && preparation.renderResolution !== preparation.actualResolution">
             内部渲染 {{ preparation.renderResolution.replace("x", "×") }}（H3 网格对齐）
           </p>
           <p v-if="preparation.generateAudio !== undefined">{{ preparation.generateAudio ? '生成音轨已开启' : '生成音轨已关闭' }}</p>
@@ -43,8 +43,8 @@
           :materials="imageReferences.materialMentions.value" :selectMaterial="imageReferences.selectMaterialReference"
           :selectAsset="imageReferences.selectAssetReference" expandable />
         <div class="toolbar">
-          <el-select v-model="data.model" class="model" placeholder="选择视频模型" aria-label="生成模型"
-            :loading="modelsLoading" :disabled="task.generating.value" :teleported="false">
+          <el-select :modelValue="data.model" class="model" placeholder="选择视频模型" aria-label="生成模型"
+            :loading="modelsLoading" :disabled="task.generating.value" :teleported="false" @update:modelValue="selectModel">
             <el-option v-for="model in models" :key="getNodeModelKey(model)" :value="getNodeModelKey(model)" :label="model.label" />
           </el-select>
           <el-select v-if="options.durations.length" v-model="data.duration" class="duration" aria-label="视频时长" :disabled="task.generating.value" :teleported="false">
@@ -291,6 +291,13 @@ function modelMappings(model?: FrameModel) {
   }
   return model?.durationResolutionMap ?? [];
 }
+function selectModel(key: string) {
+  if (key !== data.value.model && isH3Model(findNodeModel(models.value, key))) {
+    Object.assign(data.value, { resolution: "", ratio: "" });
+  }
+  data.value.model = key;
+}
+
 function modelOptions(model: FrameModel | undefined, duration: number | undefined, resolution: string, ratio: string) {
   const rows = modelMappings(model);
   const durations = [...new Set(rows.flatMap(row => row.duration))].sort((a, b) => a - b);
@@ -302,7 +309,17 @@ function modelOptions(model: FrameModel | undefined, duration: number | undefine
   const h3 = isH3Model(model);
   const ratios = [...new Set(matching.filter(row => custom ? h3 && !resolution.trim() : row.resolution.includes(resolution))
     .flatMap(row => row.ratio ?? []))];
-  if (h3 && !isDwdModel(model) && !resolution.trim() && aspectRatioPattern.test(ratio) && !ratios.includes(ratio)) ratios.push(ratio);
+  if (h3 && !resolution.trim() && aspectRatioPattern.test(ratio) && !ratios.includes(ratio)) {
+    if (isDwdModel(model)) {
+      const [width, height] = ratio.split(":").map(Number);
+      ratio = ratios.find(option => {
+        const [w, h] = option.split(":").map(Number);
+        return width * h === height * w;
+      }) ?? "";
+    } else {
+      ratios.push(ratio);
+    }
+  }
   if (!ratios.includes(ratio)) ratio = custom ? "" : (ratios[0] ?? "");
   return { duration, resolution, ratio, durations, resolutions, ratios };
 }
@@ -389,11 +406,12 @@ nodeTools.register({
     if (isH3Model(model) && args.ratio && !aspectRatioPattern.test(args.ratio)) {
       throw new Error("画幅格式应为两个正整数，例如 9:16");
     }
-    const size = args.resolution ?? (model !== selectedModel.value && customResolution ? "" : data.value.resolution);
-    const next = modelOptions(model, args.duration ?? data.value.duration, size, args.ratio ?? data.value.ratio);
+    const resetSize = model !== selectedModel.value && isH3Model(model);
+    const size = args.resolution ?? (resetSize ? "" : data.value.resolution);
+    const next = modelOptions(model, args.duration ?? data.value.duration, size, args.ratio ?? (resetSize ? "" : data.value.ratio));
     if (args.duration !== undefined && !next.durations.includes(args.duration)) throw new Error("模型不支持该时长，请查看 getConfig");
     if (!customResolution && args.resolution !== undefined && !next.resolutions.includes(args.resolution)) throw new Error("当前档位不支持该分辨率");
-    if (dwd && args.ratio && !size.trim() && !next.ratios.includes(args.ratio)) {
+    if (dwd && args.ratio && !size.trim() && !next.ratio) {
       throw new Error("所选画幅没有 H3 DWD 试跑档位，请查看 getConfig");
     }
     if (!customResolution && args.ratio !== undefined && !next.ratios.includes(args.ratio)) throw new Error("当前档位不支持该比例");
@@ -427,7 +445,7 @@ nodeTools.register({
   },
 });
 nodeTools.register({
-  name: "generateVideo", description: "使用已连接的原始素材启动视频生成，已有未决任务时续查。H3 未指定尺寸时先跑约 480p，用 getGenerationStatus 查询实际尺寸、调整原因和成片。",
+  name: "generateVideo", description: "使用已连接的原始素材启动视频生成，已有未决任务时续查。H3 未指定尺寸时先跑约 480p。用 getGenerationStatus 查询状态和成片，用 getConfig 的 preparation 查看实际尺寸和调整原因。",
   parameters: z.strictObject({}),
   execute(_args, { signal }) {
     signal?.throwIfAborted();
