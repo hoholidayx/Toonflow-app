@@ -2,10 +2,10 @@
 
 | 组件 | 版本或技能标识 | 在 Toonflow 中的入口 |
 | --- | --- | --- |
-| [H3 Omni / DWD 适配器](h3Omni.ts) | 1.9.0 | 在媒体供应商中导入，配置 ComfyBridge 地址和凭据。 |
-| [首尾帧＋参考图](frameReferenceVideoNode/readme.md) | 1.6.0 | 在插件开发工具中构建节点目录，从节点安装入口导入 `frameReferenceVideoNode.umd.js`。 |
+| [H3 Omni / DWD 适配器](h3Omni.ts) | 1.9.1 | 在媒体供应商中导入，配置 ComfyBridge 地址和凭据。 |
+| [首尾帧＋参考图](frameReferenceVideoNode/readme.md) | 1.6.1 | 在插件开发工具中构建节点目录，从节点安装入口导入 `frameReferenceVideoNode.umd.js`。 |
 | [本地片段重拍](localRetakeNode/readme.md) | 1.1.0 | 同样构建并导入 `localRetakeNode.umd.js`。NAS 提供 FFmpeg，Bridge 需启用目标重拍档位。 |
-| [H3 视频操作 skill](h3OmniVideo.md) | `toonflow-h3-video` 1.6.0 | 在插件市场的「安装本地插件」入口直接选择此 Markdown 文件，在全局技能中启用。 |
+| [H3 视频操作 skill](h3OmniVideo.md) | `toonflow-h3-video` 1.6.1 | 在插件市场的「安装本地插件」入口直接选择此 Markdown 文件，在全局技能中启用。 |
 
 ## 内置 Agent 与外部客户端
 
