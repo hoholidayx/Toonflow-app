@@ -8,6 +8,8 @@ H3 Omni 的三个图片口合计最多 11 张，参考图最多 9 张。尺寸�
 
 Bridge 接收原素材并在任务副本中等比缩放，以渲染像素、帧数和素材像素校验资源。合规的偶数输出尺寸原样交付，奇数宽高自动对齐到最近偶数。节点显示成片尺寸、调整原因和慢速状态。请求超限时显示 Bridge 给出的触发项与可用尺寸建议。
 
+正式 Windows Bridge 0.25.1 默认交付 124 帧、24 fps 的有声 MP4，音轨由 H3 生成，规格为 32 kHz 立体声。超过 180 秒标为慢速，600 秒是实测档位的准入估算上限。
+
 ## Agent 与 MCP
 
 从 1.2.0 起，内置 Agent 和外部 MCP 客户端共享以下节点操作。先用 `getNodeTools` 查询当前节点，再经 `nodeTools` 调用。
@@ -15,7 +17,7 @@ Bridge 接收原素材并在任务副本中等比缩放，以渲染像素、帧�
 | 节点函数 | 参数与结果 |
 | --- | --- |
 | `node:getConfig` | 无参数。返回当前配置、预设、提示词、三个输入口的就绪状态，以及最近任务的 `preparation`（实际尺寸和告警）。 |
-| `node:setConfig` | 可同时指定 `providerId` 与 `modelId`，也可只改 `duration`、`resolution` 或模型支持的 `ratio`。H3 的显式 `resolution` 决定画幅。传空 `resolution` 恢复约 480p，搭配 `ratio` 选择默认画幅。 |
+| `node:setConfig` | 可同时指定 `providerId` 与 `modelId`，也可只改 `duration`、`resolution` 或模型支持的 `ratio`。H3 的显式 `resolution` 决定画幅。复用节点试跑时，显式传 `{"resolution":"","ratio":""}` 恢复约 480p 并按素材推断画幅，也可用 `ratio` 指定画幅。 |
 | `node:setReferenceOrder` | `order` 是已连接参考图的完整列表，每项传 `source` 和 `sourceHandle`。 |
 | `node:setPrompt` | 传 `prompt`。用 `{{ref 1}}` 按参考图当前顺序编号，支持换行。 |
 | `node:generateVideo` | 无参数。启动或续查后返回 `running`。 |

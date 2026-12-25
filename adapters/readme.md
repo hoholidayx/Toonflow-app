@@ -5,7 +5,7 @@
 | [H3 Omni 适配器](h3Omni.ts) | 1.8.0 | 在媒体供应商中导入，配置 ComfyBridge 地址和凭据。 |
 | [首尾帧＋参考图](frameReferenceVideoNode/readme.md) | 1.5.0 | 在插件开发工具中构建节点目录，从节点安装入口导入 `frameReferenceVideoNode.umd.js`。 |
 | [本地片段重拍](localRetakeNode/readme.md) | 1.1.0 | 同样构建并导入 `localRetakeNode.umd.js`。NAS 提供 FFmpeg，Bridge 需启用目标重拍档位。 |
-| [H3 Omni 视频操作 skill](h3OmniVideo.md) | `toonflow-h3-video` | 在插件市场的「安装本地插件」入口直接选择此 Markdown 文件，在全局技能中启用。 |
+| [H3 Omni 视频操作 skill](h3OmniVideo.md) | `toonflow-h3-video` 1.5.1 | 在插件市场的「安装本地插件」入口直接选择此 Markdown 文件，在全局技能中启用。 |
 
 ## 内置 Agent 与外部客户端
 
@@ -28,5 +28,7 @@ HTTPS 迁移时，在隔离实例用同一构建对照了局域网 HTTP 和受�
 宿主镜像基于官方 `v2.0.12 / 2112d7c`，已批准的宿主差异为 UUID 兼容修复 `2bc8833` 和 `addNode` 无效类型提示 `1584ba2`。浏览器在 HTTPS 下使用原生 Web Crypto 计算查询游标。旧局域网 HTTP 入口对页面导航返回 307，对 `/api`、`/mcp` 和写请求返回 403 并给出新地址。直接使用 HTTP MCP 的客户端需将端点改为 HTTPS。
 
 先在目标 Bridge 验收实测尺寸与素材预算，再导入 H3 Omni 适配器 1.8.0、安装首尾帧节点 1.5.0，最后经本地插件入口更新同名技能。省略尺寸时，目标 Windows Bridge 按画幅试跑约 480p。已打开的画布可在当前任务结束、保存后重新打开，以加载新脚本。外部客户端沿用实例「设置 → MCP」中的开关和凭证。
+
+正式 Windows Bridge 0.25.1 恢复了普通 H3 Omni 视频的默认生成音轨。单帧引导、纯参考和混合参考沿用当前 Toonflow 请求参数，交付规格为 124 帧、24 fps 和 32 kHz 立体声。此次带声实测覆盖横屏 864×486 和显式竖屏 720×1280，其他档位沿用此前的实测资源配置。重拍使用支持 `h3-omni-retake-v1` 的 Bridge 实例。[Bridge 发布记录](https://github.com/hoholidayx/ComfyImageBridge/commit/d591db646702e1966e9777c36ff8e666d47023c9)
 
 读取 `GET /api/nodes/get` 核对节点的 `version`、`enabled` 和 `loadError`。从每项的 `url` 下载脚本，核对 SHA-256 与发布产物一致。在 MCP 中用 `resources/list`、`resources/read` 读取技能并比对源文件。在已连接的画布上用 `getNodeTools` 和 `node:getConfig` 核对已发布的预设及约 480p 试跑入口，用 `node:getGenerationStatus` 确认验收成片对应的任务。需要回退时，经各自安装入口恢复上一版节点、适配器和技能。
