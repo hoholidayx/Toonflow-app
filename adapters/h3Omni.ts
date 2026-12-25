@@ -12,8 +12,9 @@ type OmniRequest = {
   resolution?: string;
   ratio?: string;
 };
-type Warning = { code: "resolution_adjusted" | "image_resized"; from: string; to: string; slot?: string };
-type Preparation = { requestedResolution: string; actualResolution: string; warnings: Warning[] };
+type Warning = { code: "resolution_adjusted" | "image_resized"; from: string; to: string; slot?: string; reasons?: string[] };
+type Preparation = { requestedResolution: string; actualResolution: string; renderResolution?: string;
+  renderAdjustment?: string; slow?: boolean; warnings: Warning[] };
 type Recovery = {
   baseUrl: string; requestKey: string; taskId?: string; retake?: boolean; stage?: string;
   retryInput?: ReturnType<typeof retakeJob>["input"]; preparation?: Preparation;
@@ -32,6 +33,9 @@ type Job = {
   result?: { bytes: number; sha256: string };
   requested_resolution?: string;
   actual_resolution?: string;
+  render_resolution?: string;
+  render_adjustment?: string;
+  slow?: boolean;
   warnings?: Warning[];
 };
 
@@ -40,6 +44,7 @@ const retakeModelId = "h3-omni-retake";
 const taskIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const resolutionPattern = /^[1-9]\d{0,8}x[1-9]\d{0,8}$/;
 const imageSlotPattern = /^(?:first_png|last_png|reference_png_[0-8])$/;
+const capabilitiesPath = "/api/v1/h3-omni/capabilities";
 const maxVideoBytes = 100 * 1024 * 1024;
 
 function bridgeUrl(value: string) {
@@ -70,7 +75,7 @@ async function call(context: Context, baseUrl: string, path: string, init?: Requ
     redirect: "error",
     signal: AbortSignal.any([AbortSignal.timeout(path.endsWith("/result") ? 120_000 : 30_000), ...(context.signal ? [context.signal] : [])]),
   });
-  if (response.ok) return response;
+  if (response.ok || (path === capabilitiesPath && response.status === 404)) return response;
   const error = await response.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
   const code = error?.error?.code;
   if (response.status === 401) throw new Error("ComfyBridge 拒绝了供应商凭据");
@@ -156,10 +161,15 @@ function readPreparation(job: Job): Preparation | undefined {
     if (!entry || typeof entry.from !== "string" || typeof entry.to !== "string"
         || !resolutionPattern.test(entry.from) || !resolutionPattern.test(entry.to)) continue;
     const { code, from, to, slot } = entry;
-    if (code === "resolution_adjusted") warnings.push({ code, from, to });
-    if (code === "image_resized" && typeof slot === "string" && imageSlotPattern.test(slot)) warnings.push({ code, from, to, slot });
+    const reasons = Array.isArray(entry.reasons) ? entry.reasons.filter(reason => typeof reason === "string") : undefined;
+    if (code === "resolution_adjusted") warnings.push({ code, from, to, reasons });
+    if (code === "image_resized" && typeof slot === "string" && imageSlotPattern.test(slot)) {
+      warnings.push({ code, from, to, slot, reasons });
+    }
   }
-  return { requestedResolution, actualResolution, warnings };
+  const renderResolution = job.render_resolution && resolutionPattern.test(job.render_resolution) ? job.render_resolution : undefined;
+  return { requestedResolution, actualResolution, renderResolution, renderAdjustment: job.render_adjustment,
+    slow: job.slow === true, warnings };
 }
 
 async function retrieve(context: Context, recovery: Recovery) {
@@ -187,9 +197,9 @@ async function retrieve(context: Context, recovery: Recovery) {
     const response = await call(context, baseUrl, "/api/v1/jobs/" + taskId);
     const job = await response.json() as Job;
     if (job.task_id !== taskId) throw new Error("ComfyBridge 回执与原任务不符");
-    if (!recovery.retake && !recovery.preparation) {
+    if (!recovery.retake) {
       const preparation = readPreparation(job);
-      if (preparation) {
+      if (preparation && (!recovery.preparation || preparation.slow !== recovery.preparation.slow)) {
         recovery = { ...recovery, taskId, preparation };
         await context.saveTaskData?.(recovery);
       }
@@ -260,8 +270,8 @@ function retakeJob(request: OmniRequest) {
 export default {
   id: "h3Omni",
   label: "ComfyBridge · H3 Omni",
-  version: "1.7.0",
-  readme: "在「首尾帧＋参考图」节点选择 H3 Omni，可只接参考图，也可指定首帧或尾帧。三口至少接一张图片，独立参考图最多 9 张，图片合计最多 11 张。选择横屏、竖屏或方形预设，或输入自定义宽×高，留空使用 768×448。Bridge 在任务副本中将图片最长边限制到 2048，成片最长边限制到 1280，并返回实际尺寸和压缩提示。输入 @ 引用参考图，视频 API 可用 `<Picture N>`。普通视频输出 124 帧、24 fps。「本地片段重拍」使用独立模型，支持已在 Bridge 启用的 4–15 秒整段重拍档位。",
+  version: "1.8.0",
+  readme: "在「首尾帧＋参考图」节点使用 H3 Omni。首尾帧各一张，独立参考图最多 9 张，合计最多 11 张。已启用实测档位的 Bridge 在尺寸留空时按画幅生成约 480p。可选择预设或填宽×高，Bridge 按素材总像素及渲染和编码开销放行。回执包含成片尺寸、调整原因与慢速提示。输入 @ 引用参考图。普通视频为 124 帧、24 fps。「本地片段重拍」使用独立模型，支持已启用的 4–15 秒整段档位。",
   rules: [
     { type: "input", field: "baseUrl", title: "Bridge 地址", value: "" },
     { type: "input", field: "apiKey", title: "Bridge 密钥", value: "", props: { type: "password", showPassword: true } },
@@ -272,11 +282,9 @@ export default {
     type: "video",
     mode: ["startEndRequired"],
     durationResolutionMap: [
-      { duration: [5], resolution: ["768x448"], ratio: ["12:7"] },
-      { duration: [5], resolution: ["1280x720"], ratio: ["16:9"] },
-      { duration: [5], resolution: ["448x768"], ratio: ["7:12"] },
-      { duration: [5], resolution: ["720x1280"], ratio: ["9:16"] },
-      { duration: [5], resolution: ["576x576", "768x768"], ratio: ["1:1"] },
+      { duration: [5], resolution: ["864x486", "1024x576"], ratio: ["16:9"] },
+      { duration: [5], resolution: ["486x864", "576x1024", "720x1280"], ratio: ["9:16"] },
+      { duration: [5], resolution: ["480x480", "700x700"], ratio: ["1:1"] },
     ],
     frameImageInputs: {
       customResolution: true,
@@ -293,6 +301,11 @@ export default {
     const shot = retake ? retakeJob(request) : undefined;
     const { workflow, input } = shot ?? imageJob(request);
     const baseUrl = bridgeUrl(this.config.baseUrl);
+    if (!retake && !request.resolution && request.ratio) {
+      const capabilities = await call(this, baseUrl, capabilitiesPath);
+      if (capabilities.ok) Object.assign(input, { aspect_ratio: request.ratio });
+      await capabilities.body?.cancel();
+    }
     const key = request.other?.requestKey;
     if (retake && (typeof key !== "string" || !taskIdPattern.test(key))) failGeneration("本地片段重拍缺少已保存的请求 ID");
     const requestKey = retake && typeof key === "string" ? key : Date.now().toString(36) + "." + Math.random().toString(36).slice(2) + "." + Math.random().toString(36).slice(2);

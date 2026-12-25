@@ -30,6 +30,10 @@
         <p v-if="modelError || inputError" class="errorText" role="status">{{ modelError || inputError }}</p>
         <div v-if="preparation" role="status" class="generationDetails">
           <p>本次成片尺寸 {{ preparation.actualResolution.replace("x", "×") }}</p>
+          <p v-if="preparation.renderAdjustment === 'h3_render_grid' && preparation.renderResolution">
+            内部渲染 {{ preparation.renderResolution.replace("x", "×") }}（H3 网格对齐）
+          </p>
+          <p v-if="preparation.slow">慢速任务（超过 3 分钟）</p>
           <ul v-if="generationWarnings.length">
             <li v-for="warning in generationWarnings" :key="warning">{{ warning }}</li>
           </ul>
@@ -46,8 +50,9 @@
             <el-option v-for="duration in options.durations" :key="duration" :value="duration" :label="`${duration} 秒`" />
           </el-select>
           <el-select v-if="isOmni" :modelValue="options.resolutions.includes(data.resolution) ? data.resolution : ''"
-            class="preset" placeholder="画幅预设" aria-label="画幅预设" :disabled="task.generating.value" :teleported="false"
-            @update:modelValue="data.resolution = $event">
+            class="preset" :placeholder="data.resolution.trim() ? '自定义尺寸' : '约 480p 试跑'"
+            aria-label="输出尺寸预设" clearable :disabled="task.generating.value" :teleported="false"
+            @update:modelValue="data.resolution = $event || ''">
             <el-option v-for="resolution in options.resolutions" :key="resolution" :value="resolution" :label="presetLabel(resolution)" />
           </el-select>
           <el-input v-if="customInput" v-model="data.resolution" class="resolution" placeholder="宽×高"
@@ -55,7 +60,9 @@
           <el-select v-else-if="options.resolutions.length" v-model="data.resolution" class="resolution" aria-label="视频分辨率" :disabled="task.generating.value" :teleported="false">
             <el-option v-for="resolution in options.resolutions" :key="resolution" :value="resolution" :label="resolution" />
           </el-select>
-          <el-select v-if="!customInput && options.ratios.length" v-model="data.ratio" class="ratio" aria-label="视频比例" :disabled="task.generating.value" :teleported="false">
+          <el-select v-if="options.ratios.length" v-model="data.ratio" class="ratio" placeholder="按素材画幅"
+            aria-label="视频比例" :clearable="isOmni" :filterable="isOmni" :allowCreate="isOmni"
+            :disabled="task.generating.value" :teleported="false">
             <el-option v-for="ratio in options.ratios" :key="ratio" :value="ratio" :label="ratio" />
           </el-select>
           <el-button type="primary" :disabled="task.cancelling.value || (!task.running.value && !task.pendingRecovery.value && (modelsLoading || !selectedModel || !!modelError || !!inputError || (!customInput && !data.prompt.trim())))"
@@ -133,9 +140,11 @@ const providerListSchema = z.object({
   data: z.array(z.object({ id: z.string(), models: z.array(z.object({ id: z.string(), frameImageInputs: z.unknown().optional() })) })),
 });
 const resolutionSchema = z.string().regex(/^[1-9]\d{0,8}x[1-9]\d{0,8}$/);
-const warningSize = { from: resolutionSchema, to: resolutionSchema };
+const aspectRatioPattern = /^[1-9]\d{0,3}:[1-9]\d{0,3}$/;
+const warningSize = { from: resolutionSchema, to: resolutionSchema, reasons: z.array(z.string()).optional() };
 const preparationSchema = z.object({
   requestedResolution: resolutionSchema, actualResolution: resolutionSchema,
+  renderResolution: resolutionSchema.optional(), renderAdjustment: z.string().optional(), slow: z.boolean().optional(),
   warnings: z.array(z.discriminatedUnion("code", [
     z.object({ code: z.literal("resolution_adjusted"), ...warningSize }),
     z.object({ code: z.literal("image_resized"), ...warningSize, slot: z.string().regex(/^(?:first_png|last_png|reference_png_[0-8])$/) }),
@@ -157,10 +166,17 @@ const preparation = computed(() => isOmni.value
 const generationWarnings = computed(() => (preparation.value?.warnings ?? []).map(warning => {
   const { from, to } = warning;
   const size = to.replace("x", "×");
-  if (warning.code === "resolution_adjusted") return `成片尺寸已从 ${from.replace("x", "×")} 调整到 ${size}`;
+  if (warning.code === "resolution_adjusted") {
+    const reason = warning.reasons?.includes("mp4_even_dimensions") ? "（MP4 偶数尺寸对齐）" : "";
+    return `成片尺寸已从 ${from.replace("x", "×")} 调整到 ${size}${reason}`;
+  }
   const { slot } = warning;
   const label = slot === "first_png" ? "首帧" : slot === "last_png" ? "尾帧" : `参考图 ${Number(slot.slice(-1)) + 1}`;
-  return from === to ? `${label}已压缩（${size}）` : `${label}已从 ${from.replace("x", "×")} 缩小到 ${size}`;
+  const reasons = { image_long_edge: "素材长边", prepared_pixels: "素材总像素", encoded_bytes: "文件大小",
+    image_orientation_or_encoding: "素材编码" };
+  const reason = warning.reasons?.map(key => reasons[key as keyof typeof reasons]).filter(Boolean).join("、");
+  const change = from === to ? `${label}已压缩（${size}）` : `${label}已从 ${from.replace("x", "×")} 缩小到 ${size}`;
+  return reason ? `${change}（${reason}）` : change;
 }));
 const customInput = computed(() => {
   const capability = selectedModel.value?.frameImageInputs;
@@ -264,8 +280,11 @@ function modelOptions(model: FrameModel | undefined, duration: number | undefine
   const resolutions = [...new Set(matching.flatMap(row => row.resolution))];
   const custom = model && "customResolution" in model.frameImageInputs;
   if (!custom && !resolutions.includes(resolution)) resolution = resolutions[0] ?? "";
-  const ratios = custom ? [] : [...new Set(matching.filter(row => row.resolution.includes(resolution)).flatMap(row => row.ratio ?? []))];
-  if (!ratios.includes(ratio)) ratio = ratios[0] ?? "";
+  const omni = model?.providerId === "h3Omni" && model.modelId === "h3-omni";
+  const ratios = [...new Set(matching.filter(row => custom ? omni && !resolution.trim() : row.resolution.includes(resolution))
+    .flatMap(row => row.ratio ?? []))];
+  if (omni && !resolution.trim() && aspectRatioPattern.test(ratio) && !ratios.includes(ratio)) ratios.push(ratio);
+  if (!ratios.includes(ratio)) ratio = custom ? "" : (ratios[0] ?? "");
   return { duration, resolution, ratio, durations, resolutions, ratios };
 }
 const options = computed(() => modelOptions(selectedModel.value, data.value.duration, data.value.resolution, data.value.ratio));
@@ -331,9 +350,11 @@ nodeTools.register({
 });
 nodeTools.register({
   name: "setConfig",
-  description: "设置模型和视频规格。providerId、modelId 成对传入，省略字段沿用当前有效值。自由尺寸模型通过 resolution 指定画幅，省略 ratio，可用空 resolution 恢复默认。",
+  description: "设置模型和视频规格。providerId、modelId 成对传入。H3 Omni 默认按目标画幅约 480p 试跑。只有用户明确要求尺寸或升格时才设置 resolution；传空字符串恢复试跑。resolution 为空时可用 ratio 指定画幅。",
   parameters: z.strictObject({ providerId: z.string().min(1).optional(), modelId: z.string().min(1).optional(),
-    duration: z.number().positive().optional(), resolution: z.string().optional(), ratio: z.string().optional(),
+    duration: z.number().positive().optional(),
+    resolution: z.string().optional().describe("显式成片宽×高，空字符串恢复约 480p 试跑"),
+    ratio: z.string().optional().describe("省略成片分辨率时的目标画幅，如 9:16；空字符串按素材画幅"),
   }).refine(args => (args.providerId === undefined) === (args.modelId === undefined), "providerId 与 modelId 必须同时提供"),
   async execute(args, { signal }) {
     await loadModels();
@@ -342,6 +363,9 @@ nodeTools.register({
     const model = args.modelId === undefined ? selectedModel.value : findNodeModel(models.value, { providerId: args.providerId!, modelId: args.modelId });
     if (!model || modelError.value) throw new Error(modelError.value || "请选择 getConfig 返回的有效模型");
     const customResolution = "customResolution" in model.frameImageInputs;
+    if (model.providerId === "h3Omni" && model.modelId === "h3-omni" && args.ratio && !aspectRatioPattern.test(args.ratio)) {
+      throw new Error("画幅格式应为两个正整数，例如 9:16");
+    }
     const size = args.resolution ?? (model !== selectedModel.value && customResolution ? "" : data.value.resolution);
     const next = modelOptions(model, args.duration ?? data.value.duration, size, args.ratio ?? data.value.ratio);
     if (args.duration !== undefined && !next.durations.includes(args.duration)) throw new Error("模型不支持该时长，请查看 getConfig");
@@ -350,10 +374,7 @@ nodeTools.register({
     const { duration, resolution, ratio } = next;
     Object.assign(data.value, { model: getNodeModelKey(model), duration, resolution, ratio });
     if (args.resolution !== undefined && Object.keys(args).length === 1) return { resolution };
-    const warning = customResolution && args.resolution === undefined && args.ratio?.trim()
-      ? "画幅由 resolution 决定，请传入宽×高"
-      : undefined;
-    return { ...getNodeModelIdentity(model), duration, resolution, ratio, ...(warning ? { warning } : {}) };
+    return { ...getNodeModelIdentity(model), duration, resolution, ratio };
   },
 });
 nodeTools.register({
@@ -379,7 +400,7 @@ nodeTools.register({
   },
 });
 nodeTools.register({
-  name: "generateVideo", description: "启动后台视频生成，已有未决任务时续查。用 getGenerationStatus 查询状态和视频输出。",
+  name: "generateVideo", description: "使用已连接的原始素材启动视频生成，已有未决任务时续查。H3 未指定尺寸时先跑约 480p，用 getGenerationStatus 查询实际尺寸、调整原因和成片。",
   parameters: z.strictObject({}),
   execute(_args, { signal }) {
     signal?.throwIfAborted();
@@ -418,7 +439,7 @@ function startGeneration() {
     ...getNodeModelIdentity(model), mode: "startEndRequired", prompt,
     firstFrame: first, lastFrame: last, images: images.length ? images : undefined,
     duration: data.value.duration, resolution: data.value.resolution.trim() ? data.value.resolution : undefined,
-    ratio: customInput.value ? undefined : (data.value.ratio || undefined),
+    ratio: customInput.value && data.value.resolution.trim() ? undefined : (data.value.ratio || undefined),
     other: data.value.other, outputDirectory: `assets/${id}`,
   };
   const controller = generation = new AbortController();

@@ -3,6 +3,7 @@ name: toonflow-h3-video
 description: 在 Toonflow 画布用 H3 Omni 从纯参考图、单首帧、单尾帧或组合素材生成视频，选择横屏、竖屏或方形，也可从已有视频选取 4–15 秒进行本地复刻、动作迁移、选声和回贴。适用于 Toonflow 内置 Agent 和通过 Toonflow MCP 操作画布的外部 Agent。
 metadata:
   displayName: H3 Omni 视频与本地片段重拍
+  version: "1.5.0"
 ---
 
 # H3 Omni 画布操作
@@ -31,12 +32,12 @@ metadata:
 
 ## 首尾帧＋参考图
 
-- 先调 `node:getConfig({})` 确认实例提供的规格。模型的 `frameImageInputs.allowReferenceOnly` 为 `true` 时，可只接 `referenceImages`。这项能力随节点 1.4.0、适配器 1.7.0 和启用混合参考的新版 Bridge 发布。
-- 按用途把图片接到 `firstFrame`、`lastFrame` 或 `referenceImages`，三口至少连接一张。需要指定开头或结尾画面时，再接对应的引导口。首尾帧各容纳一张，独立参考图最多 9 张，合计最多 11 张。传原图及原顺序，Bridge 会将任务工作图最长边缩到 2048 px 以内并保留宽高比。
-- 调 `node:getConfig({})` 读取 `models`、`resolutions` 和按实际顺序列出的 `inputs`。选 H3 时，将 `providerId`、`modelId` 一起传入 `node:setConfig`。横屏有 768×448、1280×720，竖屏有 448×768、720×1280，方形有 576×576、768×768。也可传自定义宽高，例如 `{"resolution":"1280x720"}`，或用 `{"resolution":""}` 恢复默认 768×448。Bridge 将成片限制在 1280 px 长边以内，按同画幅和本机已验收的资源档位选取实际尺寸。
-- H3 Omni 的画幅由 `resolution` 的宽高决定，调用 `node:setConfig` 时省略 `ratio`。例如自定义 9:16 竖屏可传 `{"providerId":"h3Omni","modelId":"h3-omni","resolution":"576x1024"}`。新版 Bridge 在同画幅的宽高与图片数范围内保留自定义偶数尺寸，超限等比缩小并返回实际尺寸。节点 1.3.1 在提供宽高时接受旧调用附带的 `ratio`，只有比例时会提示填写宽高。
+- 调 `node:getConfig({})` 读取当前模型、尺寸预设和已连接的 `inputs`。模型支持纯参考图时，可只接 `referenceImages`。需要指定开头或结尾时才接 `firstFrame` 或 `lastFrame`。三口至少接一张图片，首尾帧各一张，独立参考图最多 9 张，合计最多 11 张。
+- 用户没有指定输出尺寸时，先试跑约 480p。调用 `node:setConfig` 时可用 `{"resolution":"","ratio":"9:16"}` 选择竖屏试跑，横屏用 `16:9`，方形用 `1:1`。`ratio` 留空时 Bridge 按素材推断画幅。Windows 实测资源档位的三个默认尺寸为 864×486、486×864、480×480。
+- 用户明确指定分辨率或要求升格时，再选择对应预设或填 `resolution`，例如 `{"resolution":"576x1024"}` 或 `{"resolution":"700x700"}`。宽高决定画幅。通过实测资源校验的偶数尺寸原样交付；奇数边自动对齐到最近偶数，原因在回执中。
+- 按原顺序提交全部原图。Bridge 在任务副本等比缩放，按成片尺寸、帧数、处理后素材总像素及模型编码像素共同放行。遇到超限时读 Bridge 返回的触发项与建议尺寸。需要改变用户明确指定的尺寸时，先请用户选择建议尺寸再提交。
 - 参考图从 1 编号，首尾帧不占编号。需调整次序时，将 `inputs.referenceImages` 中每项的 `source`、`sourceHandle` 按目标顺序组成完整 `order`，调用 `node:setReferenceOrder`。先排图，再调 `node:setPrompt`，例如 `{"prompt":"让 {{ref 1}} 中的人物沿 {{ref 2}} 中的小路前行"}`。H3 适配器按该顺序传为 `<Picture 1>`、`<Picture 2>`。
-- 需要出片时调一次 `node:generateVideo({})`，随后间隔查询 `node:getGenerationStatus({})`，记录 `task.taskId`。`status: "running"` 表示页面正在生成或恢复。原任务的 `task.state` 为 `succeeded` 且已有 `outputs.video.value.url` 时，读取成片，再用 `node:getConfig({})` 的 `preparation.actualResolution` 和 `preparation.warnings` 核对尺寸与缩放。重开画布后页面状态可能是 `idle`，继续用原 `task.taskId`、`task.state` 和输出核对结果。失败时读取 `error`，已有输出可能来自上一版。接单结果未知时先复查原任务，用户要求停止时才调用 `node:cancelGeneration`。
+- 需要出片时调一次 `node:generateVideo({})`，随后间隔查询 `node:getGenerationStatus({})`，记录 `task.taskId`。`status: "running"` 表示页面正在生成或恢复。原任务的 `task.state` 为 `succeeded` 且已有 `outputs.video.value.url` 时，读取成片，再用 `node:getConfig({})` 的 `preparation` 核对成片尺寸、内部渲染尺寸、调整原因及慢速标记。重开画布后页面状态可能是 `idle`，继续用原 `task.taskId`、`task.state` 和输出核对结果。失败时读取 `error`，已有输出可能来自上一版。接单结果未知时先复查原任务，用户要求停止时才调用 `node:cancelGeneration`。
 
 ## 本地片段重拍
 
