@@ -11,7 +11,7 @@
     :downloadName="outputVideo?.url.split('/').pop()">
     <div class="preview">
       <div class="inputLabels" aria-hidden="true">
-        <span v-for="group in groups" :key="group.id">{{ group.label }}</span>
+        <span v-for="group in visibleGroups" :key="group.id">{{ group.label }}</span>
       </div>
       <video v-if="videoUrl" :key="videoUrl" :src="videoUrl" class="video nodrag nopan" controls playsinline preload="metadata"
         aria-label="生成视频预览" @loadedmetadata="updateMediaAspect" />
@@ -19,11 +19,11 @@
     <template #bottom>
       <div class="settings nodrag nopan">
         <div class="inputs">
-          <section v-for="group in groups" :key="group.id" class="inputGroup" :aria-label="group.label">
+          <section v-for="group in visibleGroups" :key="group.id" class="inputGroup" :aria-label="group.label">
             <span class="inputTitle">{{ group.label }}{{ group.id === 'referenceImages' && referenceLimit !== undefined ? ` · ${group.references.refList.value.length}/${referenceLimit}` : '' }}</span>
             <referenceItem v-if="group.references.refList.value.length" v-model="group.references.refList.value"
               @preview="group.references.setReferencePreview" @remove="group.references.removeReference" />
-            <span v-else class="inputEmpty">{{ group.id === 'referenceImages' || (isOmni && (allowReferenceOnly || hasFrame)) ? '可选' : '待连接' }}</span>
+            <span v-else class="inputEmpty">{{ group.id === 'referenceImages' || (isH3 && (allowReferenceOnly || hasFrame)) ? '可选' : '待连接' }}</span>
           </section>
         </div>
         <p v-if="customInput" class="inputCount">图片合计 {{ imageCount }}/{{ customInput.maxTotalImages }} 张</p>
@@ -33,6 +33,7 @@
           <p v-if="preparation.renderAdjustment === 'h3_render_grid' && preparation.renderResolution">
             内部渲染 {{ preparation.renderResolution.replace("x", "×") }}（H3 网格对齐）
           </p>
+          <p v-if="preparation.generateAudio !== undefined">{{ preparation.generateAudio ? '生成音轨已开启' : '生成音轨已关闭' }}</p>
           <p v-if="preparation.slow">慢速任务（超过 3 分钟）</p>
           <ul v-if="generationWarnings.length">
             <li v-for="warning in generationWarnings" :key="warning">{{ warning }}</li>
@@ -49,7 +50,7 @@
           <el-select v-if="options.durations.length" v-model="data.duration" class="duration" aria-label="视频时长" :disabled="task.generating.value" :teleported="false">
             <el-option v-for="duration in options.durations" :key="duration" :value="duration" :label="`${duration} 秒`" />
           </el-select>
-          <el-select v-if="isOmni" :modelValue="options.resolutions.includes(data.resolution) ? data.resolution : ''"
+          <el-select v-if="isH3" :modelValue="options.resolutions.includes(data.resolution) ? data.resolution : ''"
             class="preset" :placeholder="data.resolution.trim() ? '自定义尺寸' : '约 480p 试跑'"
             aria-label="输出尺寸预设" clearable :disabled="task.generating.value" :teleported="false"
             @update:modelValue="data.resolution = $event || ''">
@@ -61,10 +62,12 @@
             <el-option v-for="resolution in options.resolutions" :key="resolution" :value="resolution" :label="resolution" />
           </el-select>
           <el-select v-if="options.ratios.length" v-model="data.ratio" class="ratio" placeholder="按素材画幅"
-            aria-label="视频比例" :clearable="isOmni" :filterable="isOmni" :allowCreate="isOmni"
+            aria-label="视频比例" :clearable="isH3" :filterable="isH3" :allowCreate="isOmni"
             :disabled="task.generating.value" :teleported="false">
             <el-option v-for="ratio in options.ratios" :key="ratio" :value="ratio" :label="ratio" />
           </el-select>
+          <el-switch v-if="isDwd" v-model="generateAudio" activeText="生成音轨" aria-label="生成音轨"
+            :disabled="task.generating.value || task.pendingRecovery.value" />
           <el-button type="primary" :disabled="task.cancelling.value || (!task.running.value && !task.pendingRecovery.value && (modelsLoading || !selectedModel || !!modelError || !!inputError || (!customInput && !data.prompt.trim())))"
             @click="handleGenerateClick">
             {{ task.running.value ? '停止生成' : task.pendingRecovery.value ? '复查任务' : '生成视频' }}
@@ -77,7 +80,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue";
-import { ElButton, ElInput, ElOption, ElSelect } from "element-plus";
+import { ElButton, ElInput, ElOption, ElSelect, ElSwitch } from "element-plus";
 import { IconCameraAi } from "@tabler/icons-vue";
 import { findNodeModel, getNodeModelIdentity, getNodeModelKey, getTargetValues, nodeSkeleton, nodeTools, useNode, useNodeInputs, z,
   type NodeHandle, type NodeInputValue, type NodeMediaModel, type NodeVideoRequest } from "@toonflow/nodes-scaffold/runtime";
@@ -105,7 +108,7 @@ const { id, node, nodeProps, nodeEvent, outputs, files, ai } = useNode({
 type PromptModel = NonNullable<InstanceType<typeof promptInput>["$props"]["modelValue"]>;
 const data = computed(() => node.data as {
   model: string; prompt: string; promptModel: PromptModel;
-  duration?: number; resolution: string; ratio: string; other?: Record<string, unknown>;
+  duration?: number; resolution: string; ratio: string; generateAudio?: boolean; other?: Record<string, unknown>;
   mediaTask?: { providerData?: { preparation?: unknown } };
 });
 data.value.model ??= "";
@@ -131,7 +134,7 @@ const durationMapSchema = z.array(z.object({
 const frameImageInputsSchema = z.union([
   z.object({
     customResolution: z.literal(true), maxTotalImages: z.number().int().min(1).max(64),
-    maxReferenceImages: z.number().int().min(1).max(64).optional(), allowReferenceOnly: z.boolean().optional(),
+    maxReferenceImages: z.number().int().min(0).max(64).optional(), allowReferenceOnly: z.boolean().optional(),
   }),
   z.object({ maxReferenceImages: z.number().int().min(1).max(64), durationResolutionMapWithReferences: durationMapSchema }),
 ]);
@@ -144,7 +147,7 @@ const aspectRatioPattern = /^[1-9]\d{0,3}:[1-9]\d{0,3}$/;
 const warningSize = { from: resolutionSchema, to: resolutionSchema, reasons: z.array(z.string()).optional() };
 const preparationSchema = z.object({
   requestedResolution: resolutionSchema, actualResolution: resolutionSchema,
-  renderResolution: resolutionSchema.optional(), renderAdjustment: z.string().optional(), slow: z.boolean().optional(),
+  renderResolution: resolutionSchema.optional(), renderAdjustment: z.string().optional(), generateAudio: z.boolean().optional(), slow: z.boolean().optional(),
   warnings: z.array(z.discriminatedUnion("code", [
     z.object({ code: z.literal("resolution_adjusted"), ...warningSize }),
     z.object({ code: z.literal("image_resized"), ...warningSize, slot: z.string().regex(/^(?:first_png|last_png|reference_png_[0-8])$/) }),
@@ -158,9 +161,24 @@ const models = shallowRef<FrameModel[]>([]);
 const modelsLoading = ref(false);
 const modelError = ref("");
 const selectedModel = computed(() => findNodeModel(models.value, data.value.model));
-const isOmni = computed(() => selectedModel.value?.providerId === "h3Omni" && selectedModel.value.modelId === "h3-omni");
+function isH3Model(model: FrameModel | undefined) {
+  return model?.providerId === "h3Omni" && (model.modelId === "h3-omni" || model.modelId === "h3-dwd");
+}
+function isDwdModel(model: FrameModel | undefined) {
+  return model?.providerId === "h3Omni" && model.modelId === "h3-dwd";
+}
+const isH3 = computed(() => isH3Model(selectedModel.value));
+const isDwd = computed(() => isDwdModel(selectedModel.value));
+const isOmni = computed(() => isH3.value && !isDwd.value);
+const generateAudio = computed({
+  get: () => data.value.generateAudio !== false,
+  set: (value: boolean) => { data.value.generateAudio = value; },
+});
+const visibleGroups = computed(() => isDwd.value && !imageReferences.refList.value.length
+  ? groups.filter(group => group.id !== "referenceImages")
+  : groups);
 const hasFrame = computed(() => !!(firstFrame.refList.value.length || lastFrame.refList.value.length));
-const preparation = computed(() => isOmni.value
+const preparation = computed(() => isH3.value
   ? preparationSchema.safeParse(data.value.mediaTask?.providerData?.preparation).data
   : undefined);
 const generationWarnings = computed(() => (preparation.value?.warnings ?? []).map(warning => {
@@ -250,7 +268,8 @@ nodeEvent.on("canConnect", (connection, context) => {
 });
 const inputError = computed(() => {
   if (!selectedModel.value) return data.value.model && !modelsLoading.value ? "当前视频模型不可用，请重新选择" : "";
-  if (isOmni.value && !(allowReferenceOnly.value ? imageCount.value : hasFrame.value)) {
+  if (isDwd.value && imageReferences.refList.value.length) return "H3 DWD 只接收首帧或尾帧，请先移除独立参考图连线";
+  if (isH3.value && !(allowReferenceOnly.value ? imageCount.value : hasFrame.value)) {
     return allowReferenceOnly.value ? "请至少连接一张图片到首帧、尾帧或参考图" : "请至少连接首帧或尾帧";
   }
   if (customInput.value && imageCount.value > customInput.value.maxTotalImages) {
@@ -280,10 +299,10 @@ function modelOptions(model: FrameModel | undefined, duration: number | undefine
   const resolutions = [...new Set(matching.flatMap(row => row.resolution))];
   const custom = model && "customResolution" in model.frameImageInputs;
   if (!custom && !resolutions.includes(resolution)) resolution = resolutions[0] ?? "";
-  const omni = model?.providerId === "h3Omni" && model.modelId === "h3-omni";
-  const ratios = [...new Set(matching.filter(row => custom ? omni && !resolution.trim() : row.resolution.includes(resolution))
+  const h3 = isH3Model(model);
+  const ratios = [...new Set(matching.filter(row => custom ? h3 && !resolution.trim() : row.resolution.includes(resolution))
     .flatMap(row => row.ratio ?? []))];
-  if (omni && !resolution.trim() && aspectRatioPattern.test(ratio) && !ratios.includes(ratio)) ratios.push(ratio);
+  if (h3 && !isDwdModel(model) && !resolution.trim() && aspectRatioPattern.test(ratio) && !ratios.includes(ratio)) ratios.push(ratio);
   if (!ratios.includes(ratio)) ratio = custom ? "" : (ratios[0] ?? "");
   return { duration, resolution, ratio, durations, resolutions, ratios };
 }
@@ -329,7 +348,8 @@ function getConfig() {
     source: item.source, sourceHandle: item.sourceHandle, ready: !!imageInput(item),
   }))]));
   return {
-    config: { ...(model && getNodeModelIdentity(model)), duration: data.value.duration, resolution: data.value.resolution, ratio: data.value.ratio },
+    config: { ...(model && getNodeModelIdentity(model)), duration: data.value.duration, resolution: data.value.resolution,
+      ratio: data.value.ratio, ...(isDwd.value ? { generateAudio: generateAudio.value } : {}) },
     models: models.value.map(item => ({ ...getNodeModelIdentity(item), label: item.label, durationResolutionMap: item.durationResolutionMap, frameImageInputs: item.frameImageInputs })),
     durations, resolutions, ratios, inputs, prompt: text.prompt,
     ...(preparation.value ? { preparation: preparation.value } : {}),
@@ -340,7 +360,7 @@ function editable() {
   if (task.generating.value || task.pendingRecovery.value || task.cancelling.value) throw new Error("请等待当前视频任务结束");
 }
 nodeTools.register({
-  name: "getConfig", description: "读取当前模型、可选规格、提示词、素材顺序及最近任务的尺寸和压缩告警。customResolution 模型可直接填写宽×高。",
+  name: "getConfig", description: "读取当前模型、音轨开关、可选规格、提示词、素材顺序及最近任务的尺寸和压缩告警。customResolution 模型可直接填写宽×高。",
   parameters: z.strictObject({}),
   async execute(_args, { signal }) {
     await loadModels();
@@ -350,9 +370,10 @@ nodeTools.register({
 });
 nodeTools.register({
   name: "setConfig",
-  description: "设置模型和视频规格。providerId、modelId 成对传入。H3 Omni 默认按目标画幅约 480p 试跑。只有用户明确要求尺寸或升格时才设置 resolution；传空字符串恢复试跑。resolution 为空时可用 ratio 指定画幅。",
+  description: "设置模型和视频规格。providerId、modelId 成对传入。H3 默认按目标画幅约 480p 试跑。只有用户明确要求尺寸或升格时才设置 resolution，传空字符串恢复试跑。DWD 的 generateAudio 默认开启，设为 false 可生成静音片。",
   parameters: z.strictObject({ providerId: z.string().min(1).optional(), modelId: z.string().min(1).optional(),
     duration: z.number().positive().optional(),
+    generateAudio: z.boolean().optional().describe("仅 H3 DWD 支持。默认为 true，false 生成无音轨 MP4"),
     resolution: z.string().optional().describe("显式成片宽×高，空字符串恢复约 480p 试跑"),
     ratio: z.string().optional().describe("省略成片分辨率时的目标画幅，如 9:16；空字符串按素材画幅"),
   }).refine(args => (args.providerId === undefined) === (args.modelId === undefined), "providerId 与 modelId 必须同时提供"),
@@ -363,18 +384,24 @@ nodeTools.register({
     const model = args.modelId === undefined ? selectedModel.value : findNodeModel(models.value, { providerId: args.providerId!, modelId: args.modelId });
     if (!model || modelError.value) throw new Error(modelError.value || "请选择 getConfig 返回的有效模型");
     const customResolution = "customResolution" in model.frameImageInputs;
-    if (model.providerId === "h3Omni" && model.modelId === "h3-omni" && args.ratio && !aspectRatioPattern.test(args.ratio)) {
+    const dwd = isDwdModel(model);
+    if (args.generateAudio !== undefined && !dwd) throw new Error("音轨开关仅适用于 H3 DWD");
+    if (isH3Model(model) && args.ratio && !aspectRatioPattern.test(args.ratio)) {
       throw new Error("画幅格式应为两个正整数，例如 9:16");
     }
     const size = args.resolution ?? (model !== selectedModel.value && customResolution ? "" : data.value.resolution);
     const next = modelOptions(model, args.duration ?? data.value.duration, size, args.ratio ?? data.value.ratio);
     if (args.duration !== undefined && !next.durations.includes(args.duration)) throw new Error("模型不支持该时长，请查看 getConfig");
     if (!customResolution && args.resolution !== undefined && !next.resolutions.includes(args.resolution)) throw new Error("当前档位不支持该分辨率");
+    if (dwd && args.ratio && !size.trim() && !next.ratios.includes(args.ratio)) {
+      throw new Error("所选画幅没有 H3 DWD 试跑档位，请查看 getConfig");
+    }
     if (!customResolution && args.ratio !== undefined && !next.ratios.includes(args.ratio)) throw new Error("当前档位不支持该比例");
     const { duration, resolution, ratio } = next;
     Object.assign(data.value, { model: getNodeModelKey(model), duration, resolution, ratio });
+    if (args.generateAudio !== undefined) generateAudio.value = args.generateAudio;
     if (args.resolution !== undefined && Object.keys(args).length === 1) return { resolution };
-    return { ...getNodeModelIdentity(model), duration, resolution, ratio };
+    return { ...getNodeModelIdentity(model), duration, resolution, ratio, ...(dwd ? { generateAudio: generateAudio.value } : {}) };
   },
 });
 nodeTools.register({
@@ -440,6 +467,7 @@ function startGeneration() {
     firstFrame: first, lastFrame: last, images: images.length ? images : undefined,
     duration: data.value.duration, resolution: data.value.resolution.trim() ? data.value.resolution : undefined,
     ratio: customInput.value && data.value.resolution.trim() ? undefined : (data.value.ratio || undefined),
+    ...(isDwdModel(model) ? { generateAudio: generateAudio.value } : {}),
     other: data.value.other, outputDirectory: `assets/${id}`,
   };
   const controller = generation = new AbortController();

@@ -9,12 +9,13 @@ type OmniRequest = {
   audios?: OmniInput[];
   other?: { retakeMode?: unknown; requestKey?: unknown };
   duration?: number;
+  generateAudio?: boolean;
   resolution?: string;
   ratio?: string;
 };
 type Warning = { code: "resolution_adjusted" | "image_resized"; from: string; to: string; slot?: string; reasons?: string[] };
 type Preparation = { requestedResolution: string; actualResolution: string; renderResolution?: string;
-  renderAdjustment?: string; slow?: boolean; warnings: Warning[] };
+  renderAdjustment?: string; generateAudio?: boolean; slow?: boolean; warnings: Warning[] };
 type Recovery = {
   baseUrl: string; requestKey: string; taskId?: string; retake?: boolean; stage?: string;
   retryInput?: ReturnType<typeof retakeJob>["input"]; preparation?: Preparation;
@@ -35,11 +36,13 @@ type Job = {
   actual_resolution?: string;
   render_resolution?: string;
   render_adjustment?: string;
+  generate_audio?: boolean;
   slow?: boolean;
   warnings?: Warning[];
 };
 
 const modelId = "h3-omni";
+const dwdModelId = "h3-dwd";
 const retakeModelId = "h3-omni-retake";
 const taskIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const resolutionPattern = /^[1-9]\d{0,8}x[1-9]\d{0,8}$/;
@@ -76,14 +79,19 @@ async function call(context: Context, baseUrl: string, path: string, init?: Requ
     signal: AbortSignal.any([AbortSignal.timeout(path.endsWith("/result") ? 120_000 : 30_000), ...(context.signal ? [context.signal] : [])]),
   });
   if (response.ok || (path === capabilitiesPath && response.status === 404)) return response;
-  const error = await response.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
+  const error = await response.json().catch(() => null) as { error?: { code?: string; message?: string; details?: { available_resolutions?: string[] } } } | null;
   const code = error?.error?.code;
   if (response.status === 401) throw new Error("ComfyBridge 拒绝了供应商凭据");
   if (init?.method === "POST" && code === "external_gpu_busy") failGeneration("GPU 正由其他任务使用，Bridge 尚未受理本次请求");
   if (init?.method === "POST" && code === "backend_unavailable") failGeneration("Bridge 当前无法受理新任务，请稍后再生成");
   if (code === "queue_full") failGeneration("ComfyBridge 队列已满，请稍后再提交");
   if (code === "unknown_workflow" || (response.status === 404 && path === "/api/v1/jobs" && init?.method === "POST")) {
-    failGeneration("ComfyBridge 尚未启用所需的 H3 Omni 工作流，请升级 Bridge 并启用 H3 Omni");
+    failGeneration("ComfyBridge 尚未启用所选 H3 工作流，请检查 Bridge 版本和模型能力");
+  }
+  if (code === "resolution_unavailable") {
+    const sizes = error?.error?.details?.available_resolutions;
+    const available = Array.isArray(sizes) ? sizes.filter(size => resolutionPattern.test(size)) : [];
+    failGeneration(available.length ? "H3 DWD 当前可用尺寸为 " + available.join("、") : (error?.error?.message ?? "H3 DWD 未启用所请求的尺寸"));
   }
   if (code === "invalid_request" || code === "request_conflict" || code === "request_too_large") {
     const message = error?.error?.message;
@@ -162,14 +170,19 @@ function readPreparation(job: Job): Preparation | undefined {
         || !resolutionPattern.test(entry.from) || !resolutionPattern.test(entry.to)) continue;
     const { code, from, to, slot } = entry;
     const reasons = Array.isArray(entry.reasons) ? entry.reasons.filter(reason => typeof reason === "string") : undefined;
-    if (code === "resolution_adjusted") warnings.push({ code, from, to, reasons });
+    const details = reasons?.length ? { reasons } : {};
+    if (code === "resolution_adjusted") warnings.push({ code, from, to, ...details });
     if (code === "image_resized" && typeof slot === "string" && imageSlotPattern.test(slot)) {
-      warnings.push({ code, from, to, slot, reasons });
+      warnings.push({ code, from, to, slot, ...details });
     }
   }
   const renderResolution = job.render_resolution && resolutionPattern.test(job.render_resolution) ? job.render_resolution : undefined;
-  return { requestedResolution, actualResolution, renderResolution, renderAdjustment: job.render_adjustment,
-    slow: job.slow === true, warnings };
+  return {
+    requestedResolution, actualResolution, slow: job.slow === true, warnings,
+    ...(renderResolution ? { renderResolution } : {}),
+    ...(typeof job.render_adjustment === "string" ? { renderAdjustment: job.render_adjustment } : {}),
+    ...(typeof job.generate_audio === "boolean" ? { generateAudio: job.generate_audio } : {}),
+  };
 }
 
 async function retrieve(context: Context, recovery: Recovery) {
@@ -219,28 +232,33 @@ async function retrieve(context: Context, recovery: Recovery) {
       if (job.state === "failed" && job.error_code === "external_gpu_busy") failGeneration("GPU 被其他任务占用，Bridge 已结束本次排队");
     }
     if (job.state === "completed") return download(context, baseUrl, job);
-    if (job.state === "failed") failGeneration("H3 Omni 任务失败（" + (job.error_code ?? "generation_failed") + "）");
-    if (job.state === "cancelled") failGeneration("H3 Omni 排队任务已在 ComfyBridge 取消");
-    if (job.state === "unknown") throw new Error("H3 Omni 提交状态待核对，可恢复原任务");
+    if (job.state === "failed") failGeneration("H3 视频任务失败（" + (job.error_code ?? "generation_failed") + "）");
+    if (job.state === "cancelled") failGeneration("H3 视频排队任务已在 ComfyBridge 取消");
+    if (job.state === "unknown") throw new Error("H3 视频提交状态待核对，可恢复原任务");
     await wait(context.signal);
   }
-  const phase = recovery.retake ? (rendering ? "渲染" : "排队") : "H3 Omni";
+  const phase = recovery.retake ? (rendering ? "渲染" : "排队") : "H3 视频";
   throw new Error("等待" + phase + "超时，可恢复原任务继续取片");
 }
 
 function imageJob(request: OmniRequest) {
   const references = request.images ?? [];
-  if (request.videos?.length || request.audios?.length) failGeneration("H3 Omni 的参考素材仅接受图片");
-  if (request.model !== modelId || (request.duration !== undefined && request.duration !== 5)) {
-    failGeneration("请选用 H3 Omni，成片约 5 秒");
+  const dwd = request.model === dwdModelId;
+  if (request.videos?.length || request.audios?.length) failGeneration("H3 视频的参考素材仅接受图片");
+  if ((!dwd && request.model !== modelId) || (request.duration !== undefined && request.duration !== 5)) {
+    failGeneration("请选用 H3 Omni 或 H3 DWD，成片约 5 秒");
   }
-  const workflow = references.length ? "h3-omni-multiref-hybrid-v1" : "h3-omni-hybrid-v1";
+  if (dwd && (references.length || (!request.firstFrame && !request.lastFrame))) {
+    failGeneration("H3 DWD 需要首帧或尾帧，独立参考图请用 H3 Omni");
+  }
+  const workflow = dwd ? "h3-dwd-fl2va-v1" : references.length ? "h3-omni-multiref-hybrid-v1" : "h3-omni-hybrid-v1";
   const input = {
-    prompt: request.prompt.replace(/\{\{ref (\d+)\}\}/g, "<Picture $1>"),
+    prompt: dwd ? request.prompt : request.prompt.replace(/\{\{ref (\d+)\}\}/g, "<Picture $1>"),
     first_frame: mediaBase64(request.firstFrame),
     last_frame: mediaBase64(request.lastFrame),
     resolution: request.resolution,
     ...(references.length ? { reference_images: references.map(mediaBase64) } : {}),
+    ...(dwd ? { generate_audio: request.generateAudio ?? true } : {}),
   };
   return { workflow, input };
 }
@@ -269,9 +287,9 @@ function retakeJob(request: OmniRequest) {
 
 export default {
   id: "h3Omni",
-  label: "ComfyBridge · H3 Omni",
-  version: "1.8.0",
-  readme: "在「首尾帧＋参考图」节点使用 H3 Omni。首尾帧各一张，独立参考图最多 9 张，合计最多 11 张。已启用实测档位的 Bridge 在尺寸留空时按画幅生成约 480p。可选择预设或填宽×高，Bridge 按素材总像素及渲染和编码开销放行。回执包含成片尺寸、调整原因与慢速提示。输入 @ 引用参考图。普通视频为 124 帧、24 fps。「本地片段重拍」使用独立模型，支持已启用的 4–15 秒整段档位。",
+  label: "ComfyBridge · H3 Omni / DWD",
+  version: "1.9.0",
+  readme: "在「首尾帧＋参考图」节点使用 H3 Omni 或两步 H3 DWD。DWD 使用单首帧、单尾帧或双帧，生成音轨默认开启，可显式关闭。首尾帧各一张，独立参考图最多 9 张，合计最多 11 张。已启用实测档位的 Bridge 在尺寸留空时按画幅生成约 480p。可选择预设或填宽×高，Bridge 按素材总像素及渲染和编码开销放行。回执包含成片尺寸、调整原因与慢速提示。输入 @ 引用参考图。普通视频为 124 帧、24 fps。「本地片段重拍」使用独立模型，支持已启用的 4–15 秒整段档位。",
   rules: [
     { type: "input", field: "baseUrl", title: "Bridge 地址", value: "" },
     { type: "input", field: "apiKey", title: "Bridge 密钥", value: "", props: { type: "password", showPassword: true } },
@@ -293,6 +311,22 @@ export default {
       allowReferenceOnly: true,
     },
   }, {
+    id: "h3-dwd",
+    label: "H3 DWD · 两步",
+    type: "video",
+    audio: "optional",
+    mode: ["startEndRequired"],
+    durationResolutionMap: [
+      { duration: [5], resolution: ["864x486"], ratio: ["16:9"] },
+      { duration: [5], resolution: ["486x864", "720x1280"], ratio: ["9:16"] },
+    ],
+    frameImageInputs: {
+      customResolution: true,
+      maxTotalImages: 2,
+      maxReferenceImages: 0,
+      allowReferenceOnly: false,
+    },
+  }, {
     id: "h3-omni-retake", label: "H3 Omni · 本地片段重拍", type: "video", audio: true,
     mode: [["imageReference:1", "videoReference:1", "audioReference:1"]],
   }],
@@ -301,7 +335,9 @@ export default {
     const shot = retake ? retakeJob(request) : undefined;
     const { workflow, input } = shot ?? imageJob(request);
     const baseUrl = bridgeUrl(this.config.baseUrl);
-    if (!retake && !request.resolution && request.ratio) {
+    if (request.model === dwdModelId && !request.resolution && request.ratio) {
+      Object.assign(input, { aspect_ratio: request.ratio });
+    } else if (!retake && !request.resolution && request.ratio) {
       const capabilities = await call(this, baseUrl, capabilitiesPath);
       if (capabilities.ok) Object.assign(input, { aspect_ratio: request.ratio });
       await capabilities.body?.cancel();
