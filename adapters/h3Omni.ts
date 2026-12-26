@@ -7,7 +7,7 @@ type OmniRequest = {
   lastFrame?: OmniInput;
   videos?: OmniInput[];
   audios?: OmniInput[];
-  other?: { retakeMode?: unknown; requestKey?: unknown };
+  other?: { frames?: number };
   duration?: number;
   generateAudio?: boolean;
   resolution?: string;
@@ -15,10 +15,10 @@ type OmniRequest = {
 };
 type Warning = { code: "resolution_adjusted" | "image_resized"; from: string; to: string; slot?: string; reasons?: string[] };
 type Preparation = { requestedResolution: string; actualResolution: string; renderResolution?: string;
-  renderAdjustment?: string; generateAudio?: boolean; slow?: boolean; warnings: Warning[] };
+  frames?: number; duration?: number; requestedFrames?: number; renderAdjustment?: string; generateAudio?: boolean; slow?: boolean; warnings: Warning[] };
 type Recovery = {
   baseUrl: string; requestKey: string; taskId?: string; retake?: boolean; stage?: string;
-  retryInput?: ReturnType<typeof retakeJob>["input"]; preparation?: Preparation;
+  preparation?: Preparation;
 };
 type Context = {
   config: { baseUrl: string };
@@ -35,6 +35,7 @@ type Job = {
   requested_resolution?: string;
   actual_resolution?: string;
   render_resolution?: string;
+  frames?: number; duration?: number; requested_frames?: number;
   render_adjustment?: string;
   generate_audio?: boolean;
   slow?: boolean;
@@ -43,7 +44,6 @@ type Job = {
 
 const modelId = "h3-omni";
 const dwdModelId = "h3-dwd";
-const retakeModelId = "h3-omni-retake";
 const taskIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const resolutionPattern = /^[1-9]\d{0,8}x[1-9]\d{0,8}$/;
 const imageSlotPattern = /^(?:first_png|last_png|reference_png_[0-8])$/;
@@ -123,9 +123,7 @@ async function submit(context: Context, recovery: Recovery, workflow: string, in
   const response = await call(context, recovery.baseUrl, "/api/v1/jobs", {
     method: "POST",
     headers: { "Content-Type": "application/json", "Idempotency-Key": recovery.requestKey },
-    body: new Blob([JSON.stringify({ workflow, input }, (key, value: unknown) =>
-      recovery.retake && typeof value === "string" && (key === "first_frame" || key === "last_frame" || /^\d+$/.test(key))
-        ? value.replace(/^data:(?:image\/png|video\/mp4|audio\/wav);base64,/, "") : value)]),
+    body: new Blob([JSON.stringify({ workflow, input })]),
   });
   const job = await response.json() as Job;
   if (typeof job?.task_id !== "string" || !taskIdPattern.test(job.task_id)) throw new Error("ComfyBridge 返回的任务 ID 无效，可按原请求键核对");
@@ -150,7 +148,7 @@ function readPreparation(job: Job): Preparation | undefined {
   }
   const renderResolution = job.render_resolution && resolutionPattern.test(job.render_resolution) ? job.render_resolution : undefined;
   return {
-    requestedResolution, actualResolution, slow: job.slow === true, warnings,
+    requestedResolution, actualResolution, frames: job.frames, duration: job.duration, requestedFrames: job.requested_frames, slow: job.slow === true, warnings,
     ...(renderResolution ? { renderResolution } : {}),
     ...(typeof job.render_adjustment === "string" ? { renderAdjustment: job.render_adjustment } : {}),
     ...(typeof job.generate_audio === "boolean" ? { generateAudio: job.generate_audio } : {}),
@@ -167,12 +165,8 @@ async function retrieve(context: Context, recovery: Recovery) {
     const { items } = await response.json() as { items: Job[] };
     if (items.length > 1) throw new Error("旧请求键对应多个历史任务，请按原任务 ID 取片");
     taskId = items[0]?.task_id;
-    if (!taskId && recovery.retake && recovery.retryInput) {
-      taskId = (await submit(context, recovery, "h3-omni-retake-v1", recovery.retryInput)).task_id;
-    }
     if (taskId && taskIdPattern.test(taskId)) {
-      const { retryInput, ...checkpoint } = recovery;
-      recovery = { ...checkpoint, taskId };
+      recovery = { ...recovery, taskId };
       await context.saveTaskData?.(recovery);
     }
   }
@@ -219,9 +213,7 @@ function imageJob(request: OmniRequest) {
   const references = request.images ?? [];
   const dwd = request.model === dwdModelId;
   if (request.videos?.length || request.audios?.length) failGeneration("H3 视频的参考素材仅接受图片");
-  if ((!dwd && request.model !== modelId) || (request.duration !== undefined && request.duration !== 5)) {
-    failGeneration("请选用 H3 Omni 或 H3 DWD，成片约 5 秒");
-  }
+  if (!dwd && request.model !== modelId) failGeneration("请选择 H3 Omni 或 H3 DWD。暂不开放局部重拍");
   if (dwd && (references.length || (!request.firstFrame && !request.lastFrame))) {
     failGeneration("H3 DWD 需要首帧或尾帧，独立参考图请用 H3 Omni");
   }
@@ -231,39 +223,18 @@ function imageJob(request: OmniRequest) {
     first_frame: mediaBase64(request.firstFrame),
     last_frame: mediaBase64(request.lastFrame),
     resolution: request.resolution,
+    duration: request.duration, frames: request.other?.frames,
     ...(references.length ? { reference_images: references.map(mediaBase64) } : {}),
     ...(dwd ? { generate_audio: request.generateAudio ?? true } : {}),
   };
   return { workflow, input };
 }
 
-function retakeJob(request: OmniRequest) {
-  const mode = request.other?.retakeMode;
-  const duration = request.duration;
-  if ((mode !== "recreate" && mode !== "transfer") || typeof duration !== "number" || !Number.isFinite(duration)
-      || duration < 4 || duration > 15 || request.images?.length !== 1 || request.videos?.length !== 1
-      || (request.audios?.length ?? 0) > 1 || (mode === "recreate" && (!request.firstFrame || !request.lastFrame))) {
-    failGeneration("请使用本地片段重拍节点，选择 4–15 秒，并提供整段视频和一张主体参考图");
-  }
-  return {
-    workflow: "h3-omni-retake-v1",
-    input: {
-      mode, prompt: request.prompt, target_frames: Math.round(duration * 24),
-      ...(request.resolution ? { resolution: request.resolution } : {}),
-      ...(request.firstFrame ? { first_frame: "data:image/png;base64," + mediaBase64(request.firstFrame) } : {}),
-      ...(request.lastFrame ? { last_frame: "data:image/png;base64," + mediaBase64(request.lastFrame) } : {}),
-      reference_images: request.images.map(item => "data:image/png;base64," + mediaBase64(item)),
-      reference_videos: request.videos.map(item => "data:video/mp4;base64," + mediaBase64(item)),
-      ...(request.audios?.length ? { reference_audios: request.audios.map(item => "data:audio/wav;base64," + mediaBase64(item)) } : {}),
-    },
-  };
-}
-
 export default {
   id: "h3Omni",
   label: "ComfyBridge · H3 Omni / DWD",
-  version: "1.11.0",
-  readme: "使用 ComfyBridge 0.30.0 或更新版本，只填写 Bridge 地址。在「首尾帧＋参考图」节点使用 H3 Omni 或两步 H3 DWD。DWD 使用单首帧、单尾帧或双帧，生成音轨默认开启，可显式关闭。首尾帧各一张，独立参考图最多 9 张，合计最多 11 张。已启用实测档位的 Bridge 在尺寸留空时按画幅生成约 480p。可选择预设或填宽×高，Bridge 按素材总像素及渲染和编码开销放行。回执包含成片尺寸、调整原因与慢速提示。输入 @ 引用参考图。普通视频为 124 帧、24 fps。「本地片段重拍」使用独立模型，支持已启用的 4–15 秒整段档位。",
+  version: "1.12.0",
+  readme: "使用 ComfyBridge 0.31.0 或更新版本，只填写 Bridge 地址。在「首尾帧＋参考图」节点使用 H3 Omni 或两步 H3 DWD。DWD 使用单首帧、单尾帧或双帧，生成音轨默认开启，可显式关闭。首尾帧各一张，独立参考图最多 9 张，合计最多 11 张。已启用实测档位的 Bridge 在尺寸留空时按画幅生成约 480p。可选择预设或填宽×高，Bridge 按素材总像素及渲染和编码开销放行。回执包含成片尺寸、调整原因与慢速提示。输入 @ 引用参考图。时长与帧数二选一，默认 124 帧、24 fps。最多请求 10 秒或 240 帧，向上对齐至 5 + 17k 帧，最长成片 243 帧。局部重拍暂不开放。",
   rules: [
     { type: "input", field: "baseUrl", title: "Bridge 地址", value: "" },
   ],
@@ -273,9 +244,9 @@ export default {
     type: "video",
     mode: ["startEndRequired"],
     durationResolutionMap: [
-      { duration: [5], resolution: ["864x486", "1024x576"], ratio: ["16:9"] },
-      { duration: [5], resolution: ["486x864", "576x1024", "720x1280"], ratio: ["9:16"] },
-      { duration: [5], resolution: ["480x480", "700x700"], ratio: ["1:1"] },
+      { duration: [5, 1, 2, 3, 4, 6, 7, 8, 9, 10], resolution: ["864x486", "1024x576"], ratio: ["16:9"] },
+      { duration: [5, 1, 2, 3, 4, 6, 7, 8, 9, 10], resolution: ["486x864", "576x1024", "720x1280"], ratio: ["9:16"] },
+      { duration: [5, 1, 2, 3, 4, 6, 7, 8, 9, 10], resolution: ["480x480", "700x700"], ratio: ["1:1"] },
     ],
     frameImageInputs: {
       customResolution: true,
@@ -290,9 +261,9 @@ export default {
     audio: "optional",
     mode: ["startEndRequired"],
     durationResolutionMap: [
-      { duration: [5], resolution: ["864x486", "1024x576", "1280x720"], ratio: ["16:9"] },
-      { duration: [5], resolution: ["486x864", "576x1024", "720x1280"], ratio: ["9:16"] },
-      { duration: [5], resolution: ["480x480", "700x700"], ratio: ["1:1"] },
+      { duration: [5, 1, 2, 3, 4, 6, 7, 8, 9, 10], resolution: ["864x486", "1024x576", "1280x720"], ratio: ["16:9"] },
+      { duration: [5, 1, 2, 3, 4, 6, 7, 8, 9, 10], resolution: ["486x864", "576x1024", "720x1280"], ratio: ["9:16"] },
+      { duration: [5, 1, 2, 3, 4, 6, 7, 8, 9, 10], resolution: ["480x480", "700x700"], ratio: ["1:1"] },
     ],
     frameImageInputs: {
       customResolution: true,
@@ -300,18 +271,13 @@ export default {
       maxReferenceImages: 0,
       allowReferenceOnly: false,
     },
-  }, {
-    id: "h3-omni-retake", label: "H3 Omni · 本地片段重拍", type: "video", audio: true,
-    mode: [["imageReference:1", "videoReference:1", "audioReference:1"]],
   }],
   async generateVideo(this: Context, request: OmniRequest) {
-    const retake = request.model === retakeModelId;
-    const shot = retake ? retakeJob(request) : undefined;
-    const { workflow, input } = shot ?? imageJob(request);
+    const { workflow, input } = imageJob(request);
     const baseUrl = bridgeUrl(this.config.baseUrl);
     if (request.model === dwdModelId && !request.resolution && request.ratio) {
       Object.assign(input, { aspect_ratio: request.ratio });
-    } else if (!retake && !request.resolution && request.ratio) {
+    } else if (!request.resolution && request.ratio) {
       let supportsAspectRatio: boolean;
       try {
         const capabilities = await call(this, baseUrl, capabilitiesPath);
@@ -324,13 +290,11 @@ export default {
       if (!supportsAspectRatio) failGeneration("未提交视频。此 Bridge 需要显式指定成片宽×高才能保留所选画幅。");
       Object.assign(input, { aspect_ratio: request.ratio });
     }
-    const key = request.other?.requestKey;
-    if (retake && (typeof key !== "string" || !taskIdPattern.test(key))) failGeneration("本地片段重拍缺少已保存的请求 ID");
-    const requestKey = retake && typeof key === "string" ? key : Date.now().toString(36) + "." + Math.random().toString(36).slice(2) + "." + Math.random().toString(36).slice(2);
-    const recovery: Recovery = { baseUrl, requestKey, ...(retake ? { retake: true } : {}) };
-    await this.saveTaskData?.(shot ? { ...recovery, retryInput: shot.input } : recovery);
+    const requestKey = Date.now().toString(36) + "." + Math.random().toString(36).slice(2) + "." + Math.random().toString(36).slice(2);
+    const recovery: Recovery = { baseUrl, requestKey };
+    await this.saveTaskData?.(recovery);
     const job = await submit(this, recovery, workflow, input);
-    const preparation = retake ? undefined : readPreparation(job);
+    const preparation = readPreparation(job);
     const accepted = { ...recovery, taskId: job.task_id, ...(preparation ? { preparation } : {}) };
     await this.saveTaskData?.(accepted);
     return retrieve(this, accepted);

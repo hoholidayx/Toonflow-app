@@ -34,6 +34,7 @@
             内部渲染 {{ preparation.renderResolution.replace("x", "×") }}（H3 网格对齐）
           </p>
           <p v-if="preparation.generateAudio !== undefined">{{ preparation.generateAudio ? '生成音轨已开启' : '生成音轨已关闭' }}</p>
+          <p v-if="preparation.frames">成片 {{ preparation.frames }} 帧 · {{ preparation.duration?.toFixed(3) }} 秒（24 fps）</p>
           <p v-if="preparation.slow">慢速任务（超过 3 分钟）</p>
           <ul v-if="generationWarnings.length">
             <li v-for="warning in generationWarnings" :key="warning">{{ warning }}</li>
@@ -47,7 +48,17 @@
             :loading="modelsLoading" :disabled="task.generating.value" :teleported="false" @update:modelValue="selectModel">
             <el-option v-for="model in models" :key="getNodeModelKey(model)" :value="getNodeModelKey(model)" :label="model.label" />
           </el-select>
-          <el-select v-if="options.durations.length" v-model="data.duration" class="duration" aria-label="视频时长" :disabled="task.generating.value" :teleported="false">
+          <template v-if="isH3">
+            <el-input class="timing" type="number" :modelValue="data.duration" :disabled="task.generating.value"
+              placeholder="默认 124 帧" aria-label="视频时长，最多 10 秒" @update:modelValue="setTiming('duration', $event)">
+              <template #suffix>秒</template>
+            </el-input>
+            <el-input class="timing" type="number" :modelValue="data.frames" :disabled="task.generating.value"
+              placeholder="或填帧数" aria-label="视频帧数，最多 240 帧" @update:modelValue="setTiming('frames', $event)">
+              <template #suffix>帧</template>
+            </el-input>
+          </template>
+          <el-select v-else-if="options.durations.length" v-model="data.duration" class="duration" aria-label="视频时长" :disabled="task.generating.value" :teleported="false">
             <el-option v-for="duration in options.durations" :key="duration" :value="duration" :label="`${duration} 秒`" />
           </el-select>
           <el-select v-if="isH3" :modelValue="options.resolutions.includes(data.resolution) ? data.resolution : ''"
@@ -108,7 +119,7 @@ const { id, node, nodeProps, nodeEvent, outputs, files, ai } = useNode({
 type PromptModel = NonNullable<InstanceType<typeof promptInput>["$props"]["modelValue"]>;
 const data = computed(() => node.data as {
   model: string; prompt: string; promptModel: PromptModel;
-  duration?: number; resolution: string; ratio: string; generateAudio?: boolean; other?: Record<string, unknown>;
+  duration?: number; frames?: number; resolution: string; ratio: string; generateAudio?: boolean; other?: Record<string, unknown>;
   mediaTask?: { providerData?: { preparation?: unknown } };
 });
 data.value.model ??= "";
@@ -146,6 +157,7 @@ const resolutionSchema = z.string().regex(/^[1-9]\d{0,8}x[1-9]\d{0,8}$/);
 const aspectRatioPattern = /^[1-9]\d{0,3}:[1-9]\d{0,3}$/;
 const warningSize = { from: resolutionSchema, to: resolutionSchema, reasons: z.array(z.string()).optional() };
 const preparationSchema = z.object({
+  frames: z.number().optional(), duration: z.number().optional(), requestedFrames: z.number().optional(),
   requestedResolution: resolutionSchema, actualResolution: resolutionSchema,
   renderResolution: resolutionSchema.optional(), renderAdjustment: z.string().optional(), generateAudio: z.boolean().optional(), slow: z.boolean().optional(),
   warnings: z.array(z.discriminatedUnion("code", [
@@ -267,6 +279,9 @@ nodeEvent.on("canConnect", (connection, context) => {
 });
 const inputError = computed(() => {
   if (!selectedModel.value) return data.value.model && !modelsLoading.value ? "当前视频模型不可用，请重新选择" : "";
+  const { duration, frames } = data.value;
+  if (isH3.value && duration !== undefined && !(duration > 0 && duration <= 10)) return "请输入大于 0 且不超过 10 的秒数";
+  if (isH3.value && frames !== undefined && (!Number.isInteger(frames) || frames < 1 || frames > 240)) return "请输入 1 至 240 的整数帧数";
   if (isDwd.value && imageReferences.refList.value.length) return "H3 DWD 只接收首帧或尾帧，请先移除独立参考图连线";
   if (isH3.value && !(allowReferenceOnly.value ? imageCount.value : hasFrame.value)) {
     return allowReferenceOnly.value ? "请至少连接一张图片到首帧、尾帧或参考图" : "请至少连接首帧或尾帧";
@@ -290,22 +305,29 @@ function modelMappings(model?: FrameModel) {
   }
   return model?.durationResolutionMap ?? [];
 }
+function setTiming(field: "duration" | "frames", value: string) {
+  const amount = value === "" ? undefined : Number(value);
+  data.value.duration = field === "duration" ? amount : undefined;
+  data.value.frames = field === "frames" ? amount : undefined;
+}
+
 function selectModel(key: string) {
   if (key !== data.value.model && isH3Model(findNodeModel(models.value, key))) {
     Object.assign(data.value, { resolution: "", ratio: "" });
   }
+  if (isH3.value !== isH3Model(findNodeModel(models.value, key))) setTiming("duration", "");
   data.value.model = key;
 }
 
 function modelOptions(model: FrameModel | undefined, duration: number | undefined, resolution: string, ratio: string) {
   const rows = modelMappings(model);
   const durations = [...new Set(rows.flatMap(row => row.duration))].sort((a, b) => a - b);
-  if (duration === undefined || !durations.includes(duration)) duration = durations[0];
-  const matching = rows.filter(row => duration !== undefined && row.duration.includes(duration));
+  const h3 = isH3Model(model);
+  if (!h3 && (duration === undefined || !durations.includes(duration))) duration = durations[0];
+  const matching = h3 ? rows : rows.filter(row => duration !== undefined && row.duration.includes(duration));
   const resolutions = [...new Set(matching.flatMap(row => row.resolution))];
   const custom = model && "customResolution" in model.frameImageInputs;
   if (!custom && !resolutions.includes(resolution)) resolution = resolutions[0] ?? "";
-  const h3 = isH3Model(model);
   const ratios = [...new Set(matching.filter(row => custom ? h3 && !resolution.trim() : row.resolution.includes(resolution))
     .flatMap(row => row.ratio ?? []))];
   if (h3 && !resolution.trim() && aspectRatioPattern.test(ratio) && !ratios.includes(ratio)) {
@@ -356,7 +378,7 @@ function getConfig() {
     source: item.source, sourceHandle: item.sourceHandle, ready: !!imageInput(item),
   }))]));
   return {
-    config: { ...(model && getNodeModelIdentity(model)), duration: data.value.duration, resolution: data.value.resolution,
+    config: { ...(model && getNodeModelIdentity(model)), duration: data.value.duration, ...(isH3.value ? { frames: data.value.frames } : {}), resolution: data.value.resolution,
       ratio: data.value.ratio, ...(isDwd.value ? { generateAudio: generateAudio.value } : {}) },
     models: models.value.map(item => ({ ...getNodeModelIdentity(item), label: item.label, durationResolutionMap: item.durationResolutionMap, frameImageInputs: item.frameImageInputs })),
     durations, resolutions, ratios, inputs, prompt: text.prompt,
@@ -378,9 +400,10 @@ nodeTools.register({
 });
 nodeTools.register({
   name: "setConfig",
-  description: "设置模型和视频规格。providerId、modelId 成对传入。Omni 和 DWD 默认按目标画幅约 480p 试跑。明确要求尺寸或升格时可传自定义宽高，由 Bridge 校验实测预算。传空 resolution 恢复试跑。DWD 的 generateAudio 默认开启，设为 false 可生成静音片。",
+  description: "设置模型和视频规格。H3 可传 duration 秒或 frames 帧，二选一，最多请求 10 秒或 240 帧。向上对齐至 5 + 17k 帧。传 duration: null 恢复默认 124 帧。providerId、modelId 成对传入。Omni 和 DWD 默认按目标画幅约 480p 试跑。明确要求尺寸或升格时可传自定义宽高，由 Bridge 校验实测预算。传空 resolution 恢复试跑。DWD 的 generateAudio 默认开启，设为 false 可生成静音片。",
   parameters: z.strictObject({ providerId: z.string().min(1).optional(), modelId: z.string().min(1).optional(),
-    duration: z.number().positive().optional(),
+    duration: z.number().positive().nullable().optional().describe("H3 最多 10 秒，null 恢复默认 124 帧"),
+    frames: z.number().int().positive().max(240).optional().describe("H3 请求帧数，和 duration 二选一"),
     generateAudio: z.boolean().optional().describe("仅 H3 DWD 支持。默认为 true，false 生成无音轨 MP4"),
     resolution: z.string().optional().describe("显式成片宽×高，空字符串恢复约 480p 试跑"),
     ratio: z.string().optional().describe("省略成片分辨率时的目标画幅，如 9:16；空字符串按素材画幅"),
@@ -399,15 +422,21 @@ nodeTools.register({
     }
     const resetSize = model !== selectedModel.value && isH3Model(model);
     const size = args.resolution ?? (resetSize ? "" : data.value.resolution);
-    const next = modelOptions(model, args.duration ?? data.value.duration, size, args.ratio ?? (resetSize ? "" : data.value.ratio));
-    if (args.duration !== undefined && !next.durations.includes(args.duration)) throw new Error("模型不支持该时长，请查看 getConfig");
+    const h3 = isH3Model(model);
+    if (args.frames !== undefined && (!h3 || args.duration !== undefined)) throw new Error("帧数仅适用于 H3，并与时长二选一");
+    if (h3 && args.duration && args.duration > 10) throw new Error("H3 最多请求 10 秒");
+    const resetTiming = h3 !== isH3.value || args.frames !== undefined || args.duration !== undefined;
+    const seconds = resetTiming ? args.duration ?? undefined : data.value.duration;
+    const frames = resetTiming ? args.frames : data.value.frames;
+    const next = modelOptions(model, seconds, size, args.ratio ?? (resetSize ? "" : data.value.ratio));
+    if (!h3 && args.duration !== undefined && (args.duration === null || !next.durations.includes(args.duration))) throw new Error("模型不支持该时长，请查看 getConfig");
     if (!customResolution && args.resolution !== undefined && !next.resolutions.includes(args.resolution)) throw new Error("当前档位不支持该分辨率");
     if (!customResolution && args.ratio !== undefined && !next.ratios.includes(args.ratio)) throw new Error("当前档位不支持该比例");
     const { duration, resolution, ratio } = next;
-    Object.assign(data.value, { model: getNodeModelKey(model), duration, resolution, ratio });
+    Object.assign(data.value, { model: getNodeModelKey(model), duration, frames, resolution, ratio });
     if (args.generateAudio !== undefined) generateAudio.value = args.generateAudio;
     if (args.resolution !== undefined && Object.keys(args).length === 1) return { resolution };
-    return { ...getNodeModelIdentity(model), duration, resolution, ratio, ...(dwd ? { generateAudio: generateAudio.value } : {}) };
+    return { ...getNodeModelIdentity(model), duration, frames, resolution, ratio, ...(dwd ? { generateAudio: generateAudio.value } : {}) };
   },
 });
 nodeTools.register({
@@ -474,7 +503,7 @@ function startGeneration() {
     duration: data.value.duration, resolution: data.value.resolution.trim() ? data.value.resolution : undefined,
     ratio: customInput.value && data.value.resolution.trim() ? undefined : (data.value.ratio || undefined),
     ...(isDwdModel(model) ? { generateAudio: generateAudio.value } : {}),
-    other: data.value.other, outputDirectory: `assets/${id}`,
+    other: isH3.value ? { ...data.value.other, frames: data.value.frames } : data.value.other, outputDirectory: `assets/${id}`,
   };
   const controller = generation = new AbortController();
   void task.run(async directory => {
@@ -526,7 +555,8 @@ function startGeneration() {
   p { margin: 0; color: var(--el-text-color-secondary); }
   ul { margin: 4px 0 0; padding-inline-start: 18px; color: var(--el-color-warning-dark-2); }
 }
-.toolbar { display: flex; gap: 6px; align-items: center; }
+.timing { width: 126px; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .model { flex: 1; min-width: 120px; }
 .duration { width: 82px; }
 .preset { width: 156px; }
