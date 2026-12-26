@@ -21,7 +21,7 @@ type Recovery = {
   retryInput?: ReturnType<typeof retakeJob>["input"]; preparation?: Preparation;
 };
 type Context = {
-  config: { baseUrl: string; apiKey: string };
+  config: { baseUrl: string };
   signal?: AbortSignal;
   saveTaskData?: (data: Recovery) => Promise<void>;
   tool: { fetch: typeof fetch };
@@ -31,7 +31,7 @@ type Job = {
   state: "queued" | "dispatching" | "submitted" | "running" | "collecting" | "completed" | "failed" | "cancelled" | "unknown";
   error_code?: string;
   environment_error?: { code?: string };
-  result?: { bytes: number; sha256: string };
+  result?: { bytes: number };
   requested_resolution?: string;
   actual_resolution?: string;
   render_resolution?: string;
@@ -48,7 +48,6 @@ const taskIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const resolutionPattern = /^[1-9]\d{0,8}x[1-9]\d{0,8}$/;
 const imageSlotPattern = /^(?:first_png|last_png|reference_png_[0-8])$/;
 const capabilitiesPath = "/api/v1/h3-omni/capabilities";
-const maxVideoBytes = 100 * 1024 * 1024;
 
 function bridgeUrl(value: string) {
   const url = new URL(value.trim());
@@ -70,18 +69,14 @@ function failGeneration(message: string): never {
 }
 
 async function call(context: Context, baseUrl: string, path: string, init?: RequestInit) {
-  const apiKey = context.config.apiKey.trim();
-  if (!apiKey) throw new Error("请在 H3 Omni 供应商设置中填写 Bridge 密钥");
   const response = await context.tool.fetch(baseUrl + path, {
     ...init,
-    headers: { Authorization: "Bearer " + apiKey, ...init?.headers },
     redirect: "error",
     signal: AbortSignal.any([AbortSignal.timeout(path.endsWith("/result") ? 120_000 : 30_000), ...(context.signal ? [context.signal] : [])]),
   });
   if (response.ok || (path === capabilitiesPath && response.status === 404)) return response;
   const error = await response.json().catch(() => null) as { error?: { code?: string; message?: string; details?: { available_resolutions?: string[] } } } | null;
   const code = error?.error?.code;
-  if (response.status === 401) throw new Error("ComfyBridge 拒绝了供应商凭据");
   if (init?.method === "POST" && code === "external_gpu_busy") failGeneration("GPU 正由其他任务使用，Bridge 尚未受理本次请求");
   if (init?.method === "POST" && code === "backend_unavailable") failGeneration("Bridge 当前无法受理新任务，请稍后再生成");
   if (code === "queue_full") failGeneration("ComfyBridge 队列已满，请稍后再提交");
@@ -116,32 +111,9 @@ function wait(signal?: AbortSignal) {
 }
 
 async function download(context: Context, baseUrl: string, job: Job) {
-  const result = job.result;
-  if (!result || !Number.isSafeInteger(result.bytes) || result.bytes <= 0 || result.bytes > maxVideoBytes
-      || !/^[0-9a-f]{64}$/.test(result.sha256)) {
-    failGeneration("ComfyBridge 的 MP4 结果无效或超过 Toonflow 的 100 MiB 上限");
-  }
   const response = await call(context, baseUrl, "/api/v1/jobs/" + job.task_id + "/result");
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error("ComfyBridge 没有返回视频内容");
-  const data = new Uint8Array(result.bytes);
-  let received = 0;
-  try {
-    if (response.headers.get("content-type")?.split(";")[0] !== "video/mp4"
-        || response.headers.get("x-content-sha256") !== result.sha256) {
-      throw new Error("ComfyBridge 视频响应与结果回执不符");
-    }
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (received + value.byteLength > data.byteLength) throw new Error("ComfyBridge 视频超过回执大小");
-      data.set(value, received);
-      received += value.byteLength;
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
-  if (received !== data.byteLength || Buffer.from(data.subarray(4, 8)).toString("ascii") !== "ftyp") {
+  const data = new Uint8Array(await response.arrayBuffer());
+  if (data.byteLength !== job.result?.bytes || Buffer.from(data.subarray(4, 8)).toString("ascii") !== "ftyp") {
     throw new Error("ComfyBridge 的 MP4 下载不完整");
   }
   return [{ mediaType: "video" as const, type: "binary" as const, mimeType: "video/mp4", data }];
@@ -192,7 +164,9 @@ async function retrieve(context: Context, recovery: Recovery) {
   if (!taskId) {
     const query = new URLSearchParams({ request_key: recovery.requestKey });
     const response = await call(context, baseUrl, "/api/v1/jobs?" + query);
-    taskId = (await response.json() as { items: Job[] }).items[0]?.task_id;
+    const { items } = await response.json() as { items: Job[] };
+    if (items.length > 1) throw new Error("旧请求键对应多个历史任务，请按原任务 ID 取片");
+    taskId = items[0]?.task_id;
     if (!taskId && recovery.retake && recovery.retryInput) {
       taskId = (await submit(context, recovery, "h3-omni-retake-v1", recovery.retryInput)).task_id;
     }
@@ -288,11 +262,10 @@ function retakeJob(request: OmniRequest) {
 export default {
   id: "h3Omni",
   label: "ComfyBridge · H3 Omni / DWD",
-  version: "1.10.0",
-  readme: "在「首尾帧＋参考图」节点使用 H3 Omni 或两步 H3 DWD。DWD 使用单首帧、单尾帧或双帧，生成音轨默认开启，可显式关闭。首尾帧各一张，独立参考图最多 9 张，合计最多 11 张。已启用实测档位的 Bridge 在尺寸留空时按画幅生成约 480p。可选择预设或填宽×高，Bridge 按素材总像素及渲染和编码开销放行。回执包含成片尺寸、调整原因与慢速提示。输入 @ 引用参考图。普通视频为 124 帧、24 fps。「本地片段重拍」使用独立模型，支持已启用的 4–15 秒整段档位。",
+  version: "1.11.0",
+  readme: "使用 ComfyBridge 0.30.0 或更新版本，只填写 Bridge 地址。在「首尾帧＋参考图」节点使用 H3 Omni 或两步 H3 DWD。DWD 使用单首帧、单尾帧或双帧，生成音轨默认开启，可显式关闭。首尾帧各一张，独立参考图最多 9 张，合计最多 11 张。已启用实测档位的 Bridge 在尺寸留空时按画幅生成约 480p。可选择预设或填宽×高，Bridge 按素材总像素及渲染和编码开销放行。回执包含成片尺寸、调整原因与慢速提示。输入 @ 引用参考图。普通视频为 124 帧、24 fps。「本地片段重拍」使用独立模型，支持已启用的 4–15 秒整段档位。",
   rules: [
     { type: "input", field: "baseUrl", title: "Bridge 地址", value: "" },
-    { type: "input", field: "apiKey", title: "Bridge 密钥", value: "", props: { type: "password", showPassword: true } },
   ],
   models: [{
     id: "h3-omni",
