@@ -62,7 +62,7 @@
             <el-option v-for="duration in options.durations" :key="duration" :value="duration" :label="`${duration} 秒`" />
           </el-select>
           <el-select v-if="isH3" :modelValue="options.resolutions.includes(data.resolution) ? data.resolution : ''"
-            class="preset" :placeholder="data.resolution.trim() ? '自定义尺寸' : '约 480p 试跑'"
+            class="preset" :placeholder="data.resolution.trim() ? '自定义尺寸' : '约 480p'"
             aria-label="输出尺寸预设" clearable :disabled="task.generating.value" :teleported="false"
             @update:modelValue="data.resolution = $event || ''">
             <el-option v-for="resolution in options.resolutions" :key="resolution" :value="resolution" :label="presetLabel(resolution)" />
@@ -162,8 +162,10 @@ const preparationSchema = z.object({
   renderResolution: resolutionSchema.optional(), renderAdjustment: z.string().optional(), generateAudio: z.boolean().optional(), slow: z.boolean().optional(),
   warnings: z.array(z.discriminatedUnion("code", [
     z.object({ code: z.literal("resolution_adjusted"), ...warningSize }),
-    z.object({ code: z.literal("image_resized"), ...warningSize, slot: z.string().regex(/^(?:first_png|last_png|reference_png_[0-8])$/) }),
-  ])).max(12),
+    z.object({ code: z.enum(["image_resized", "source_below_hd", "source_over_pixels"]), ...warningSize, slot: z.string().regex(/^(?:first_png|last_png|reference_png_[0-8])$/) }),
+    z.object({ code: z.literal("timing_unverified") }),
+    z.object({ code: z.literal("estimated_over_budget") }),
+  ])).max(13),
 });
 type FrameModel = NodeMediaModel & {
   durationResolutionMap: z.infer<typeof durationMapSchema>;
@@ -193,6 +195,8 @@ const preparation = computed(() => isH3.value
   ? preparationSchema.safeParse(data.value.mediaTask?.providerData?.preparation).data
   : undefined);
 const generationWarnings = computed(() => (preparation.value?.warnings ?? []).map(warning => {
+  if (warning.code === "timing_unverified") return "该组合缺少耗时实测，可能超过 600 秒";
+  if (warning.code === "estimated_over_budget") return "预计耗时超过 600 秒";
   const { from, to } = warning;
   const size = to.replace("x", "×");
   if (warning.code === "resolution_adjusted") {
@@ -201,7 +205,9 @@ const generationWarnings = computed(() => (preparation.value?.warnings ?? []).ma
   }
   const { slot } = warning;
   const label = slot === "first_png" ? "首帧" : slot === "last_png" ? "尾帧" : `参考图 ${Number(slot.slice(-1)) + 1}`;
-  const reasons = { image_long_edge: "素材长边", prepared_pixels: "素材总像素", encoded_bytes: "文件大小",
+  if (warning.code === "source_over_pixels") return `${label}原图 ${size} 超过单张建议值 921,600 像素，已保留原图`;
+  if (warning.code === "source_below_hd") return `${label}原图 ${size} 短边不足 720 像素，已保留原图`;
+  const reasons = { image_long_edge: "素材长边", prepared_pixels: "素材总像素", conditioning_pixels: "模型编码像素", encoded_bytes: "文件大小",
     image_orientation_or_encoding: "素材编码" };
   const reason = warning.reasons?.map(key => reasons[key as keyof typeof reasons]).filter(Boolean).join("、");
   const change = from === to ? `${label}已压缩（${size}）` : `${label}已从 ${from.replace("x", "×")} 缩小到 ${size}`;
@@ -390,7 +396,7 @@ function editable() {
   if (task.generating.value || task.pendingRecovery.value || task.cancelling.value) throw new Error("请等待当前视频任务结束");
 }
 nodeTools.register({
-  name: "getConfig", description: "读取当前模型、音轨开关、可选规格、提示词、素材顺序及最近任务的尺寸和压缩告警。customResolution 模型可直接填写宽×高。",
+  name: "getConfig", description: "读取当前模型、音轨开关、可选规格、提示词、素材顺序及最近任务的尺寸、素材和耗时提示。customResolution 模型可直接填写宽×高。",
   parameters: z.strictObject({}),
   async execute(_args, { signal }) {
     await loadModels();
@@ -400,12 +406,12 @@ nodeTools.register({
 });
 nodeTools.register({
   name: "setConfig",
-  description: "设置模型和视频规格。H3 可传 duration 秒或 frames 帧，二选一，最多请求 10 秒或 240 帧。向上对齐至 5 + 17k 帧。传 duration: null 恢复默认 124 帧。providerId、modelId 成对传入。Omni 和 DWD 默认按目标画幅约 480p 试跑。明确要求尺寸或升格时可传自定义宽高，由 Bridge 校验实测预算。传空 resolution 恢复试跑。DWD 的 generateAudio 默认开启，设为 false 可生成静音片。",
+  description: "设置模型和视频规格。H3 可传 duration 秒或 frames 帧，二选一，最多请求 10 秒或 240 帧。向上对齐至 5 + 17k 帧。传 duration: null 恢复默认 124 帧。providerId、modelId 成对传入。Omni 和 DWD 默认按目标画幅生成约 480p 视频。支持自定义宽高，成片每帧最多 921,600 像素。传空 resolution 恢复默认尺寸。DWD 的 generateAudio 默认开启，设为 false 可生成静音片。",
   parameters: z.strictObject({ providerId: z.string().min(1).optional(), modelId: z.string().min(1).optional(),
     duration: z.number().positive().nullable().optional().describe("H3 最多 10 秒，null 恢复默认 124 帧"),
     frames: z.number().int().positive().max(240).optional().describe("H3 请求帧数，和 duration 二选一"),
     generateAudio: z.boolean().optional().describe("仅 H3 DWD 支持。默认为 true，false 生成无音轨 MP4"),
-    resolution: z.string().optional().describe("显式成片宽×高，空字符串恢复约 480p 试跑"),
+    resolution: z.string().optional().describe("显式成片宽×高，空字符串恢复约 480p"),
     ratio: z.string().optional().describe("省略成片分辨率时的目标画幅，如 9:16；空字符串按素材画幅"),
   }).refine(args => (args.providerId === undefined) === (args.modelId === undefined), "providerId 与 modelId 必须同时提供"),
   async execute(args, { signal }) {
@@ -462,7 +468,7 @@ nodeTools.register({
   },
 });
 nodeTools.register({
-  name: "generateVideo", description: "使用已连接的原始素材启动视频生成，已有未决任务时续查。H3 未指定尺寸时先跑约 480p。用 getGenerationStatus 查询状态和成片，用 getConfig 的 preparation 查看实际尺寸和调整原因。",
+  name: "generateVideo", description: "使用已连接的原始素材启动视频生成，已有未决任务时续查。H3 未指定尺寸时默认约 480p，单图像素和 600 秒耗时仅作提示，保留原始素材。用 getGenerationStatus 查询状态和成片，用 getConfig 的 preparation 查看实际尺寸和调整原因。",
   parameters: z.strictObject({}),
   execute(_args, { signal }) {
     signal?.throwIfAborted();

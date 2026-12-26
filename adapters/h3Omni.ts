@@ -13,7 +13,8 @@ type OmniRequest = {
   resolution?: string;
   ratio?: string;
 };
-type Warning = { code: "resolution_adjusted" | "image_resized"; from: string; to: string; slot?: string; reasons?: string[] };
+type Warning = { code: "resolution_adjusted" | "image_resized" | "source_below_hd" | "source_over_pixels"; from: string; to: string; slot?: string; reasons?: string[] }
+  | { code: "timing_unverified" | "estimated_over_budget" };
 type Preparation = { requestedResolution: string; actualResolution: string; renderResolution?: string;
   frames?: number; duration?: number; requestedFrames?: number; renderAdjustment?: string; generateAudio?: boolean; slow?: boolean; warnings: Warning[] };
 type Recovery = {
@@ -135,14 +136,19 @@ function readPreparation(job: Job): Preparation | undefined {
   if (typeof requestedResolution !== "string" || !resolutionPattern.test(requestedResolution)
       || typeof actualResolution !== "string" || !resolutionPattern.test(actualResolution)) return;
   const warnings: Warning[] = [];
-  for (const entry of Array.isArray(job.warnings) ? job.warnings.slice(0, 12) : []) {
-    if (!entry || typeof entry.from !== "string" || typeof entry.to !== "string"
+  for (const entry of Array.isArray(job.warnings) ? job.warnings.slice(0, 13) : []) {
+    if (!entry) continue;
+    if (entry.code === "timing_unverified" || entry.code === "estimated_over_budget") {
+      warnings.push({ code: entry.code });
+      continue;
+    }
+    if (!("from" in entry) || typeof entry.from !== "string" || typeof entry.to !== "string"
         || !resolutionPattern.test(entry.from) || !resolutionPattern.test(entry.to)) continue;
     const { code, from, to, slot } = entry;
     const reasons = Array.isArray(entry.reasons) ? entry.reasons.filter(reason => typeof reason === "string") : undefined;
     const details = reasons?.length ? { reasons } : {};
     if (code === "resolution_adjusted") warnings.push({ code, from, to, ...details });
-    if (code === "image_resized" && typeof slot === "string" && imageSlotPattern.test(slot)) {
+    if ((code === "image_resized" || code === "source_below_hd" || code === "source_over_pixels") && typeof slot === "string" && imageSlotPattern.test(slot)) {
       warnings.push({ code, from, to, slot, ...details });
     }
   }
@@ -222,7 +228,7 @@ function imageJob(request: OmniRequest) {
     prompt: dwd ? request.prompt : request.prompt.replace(/\{\{ref (\d+)\}\}/g, "<Picture $1>"),
     first_frame: mediaBase64(request.firstFrame),
     last_frame: mediaBase64(request.lastFrame),
-    resolution: request.resolution,
+    resolution: request.resolution || undefined,
     duration: request.duration, frames: request.other?.frames,
     ...(references.length ? { reference_images: references.map(mediaBase64) } : {}),
     ...(dwd ? { generate_audio: request.generateAudio ?? true } : {}),
@@ -233,8 +239,8 @@ function imageJob(request: OmniRequest) {
 export default {
   id: "h3Omni",
   label: "ComfyBridge · H3 Omni / DWD",
-  version: "1.12.0",
-  readme: "使用 ComfyBridge 0.31.0 或更新版本，只填写 Bridge 地址。在「首尾帧＋参考图」节点使用 H3 Omni 或两步 H3 DWD。DWD 使用单首帧、单尾帧或双帧，生成音轨默认开启，可显式关闭。首尾帧各一张，独立参考图最多 9 张，合计最多 11 张。已启用实测档位的 Bridge 在尺寸留空时按画幅生成约 480p。可选择预设或填宽×高，Bridge 按素材总像素及渲染和编码开销放行。回执包含成片尺寸、调整原因与慢速提示。输入 @ 引用参考图。时长与帧数二选一，默认 124 帧、24 fps。最多请求 10 秒或 240 帧，向上对齐至 5 + 17k 帧，最长成片 243 帧。局部重拍暂不开放。",
+  version: "1.13.0",
+  readme: "使用 ComfyBridge 0.32.0 或更新版本，只填写 Bridge 地址。在「首尾帧＋参考图」节点使用 H3 Omni 或两步 H3 DWD。DWD 使用单首帧、单尾帧或双帧，生成音轨默认开启，可显式关闭。首尾帧各一张，独立参考图最多 9 张，合计最多 11 张。尺寸留空时按画幅生成约 480p 样片。可自定义宽高，每帧上限 921,600 像素。Bridge 保留原图，单张素材超过建议像素或耗时可能超过 600 秒时仅提示。回执包含成片尺寸、调整原因与慢速提示。输入 @ 引用参考图。时长与帧数二选一，默认 124 帧、24 fps。最多请求 10 秒或 240 帧，向上对齐至 5 + 17k 帧，最长成片 243 帧。局部重拍暂不开放。",
   rules: [
     { type: "input", field: "baseUrl", title: "Bridge 地址", value: "" },
   ],
@@ -244,9 +250,9 @@ export default {
     type: "video",
     mode: ["startEndRequired"],
     durationResolutionMap: [
-      { duration: [5, 1, 2, 3, 4, 6, 7, 8, 9, 10], resolution: ["864x486", "1024x576"], ratio: ["16:9"] },
+      { duration: [5, 1, 2, 3, 4, 6, 7, 8, 9, 10], resolution: ["864x486", "1024x576", "1280x720"], ratio: ["16:9"] },
       { duration: [5, 1, 2, 3, 4, 6, 7, 8, 9, 10], resolution: ["486x864", "576x1024", "720x1280"], ratio: ["9:16"] },
-      { duration: [5, 1, 2, 3, 4, 6, 7, 8, 9, 10], resolution: ["480x480", "700x700"], ratio: ["1:1"] },
+      { duration: [5, 1, 2, 3, 4, 6, 7, 8, 9, 10], resolution: ["480x480", "700x700", "720x720", "960x960"], ratio: ["1:1"] },
     ],
     frameImageInputs: {
       customResolution: true,
@@ -263,7 +269,7 @@ export default {
     durationResolutionMap: [
       { duration: [5, 1, 2, 3, 4, 6, 7, 8, 9, 10], resolution: ["864x486", "1024x576", "1280x720"], ratio: ["16:9"] },
       { duration: [5, 1, 2, 3, 4, 6, 7, 8, 9, 10], resolution: ["486x864", "576x1024", "720x1280"], ratio: ["9:16"] },
-      { duration: [5, 1, 2, 3, 4, 6, 7, 8, 9, 10], resolution: ["480x480", "700x700"], ratio: ["1:1"] },
+      { duration: [5, 1, 2, 3, 4, 6, 7, 8, 9, 10], resolution: ["480x480", "700x700", "720x720", "960x960"], ratio: ["1:1"] },
     ],
     frameImageInputs: {
       customResolution: true,
